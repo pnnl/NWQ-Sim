@@ -85,11 +85,11 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  -ub, --ubound         Optimizer upper bound (default π)."
 "  --reltol              Relative tolerance termination criterion."
 "  --abstol              Absolute tolerance termination criterion (default 1e-6)."
-"  --grad-step           Forward-difference gradient step for derivative-based optimizers (VQE and ADAPT inner solves) (default 1e-5)."
+"  --grad-step           One-sided finite-difference step for VQE and ADAPT optimizer gradients (default 1e-5)."
 "  --stopval             Objective stop value."
 "  --maxeval             Maximum number of function evaluations in VQE optimization (default 100)."
 "  --maxtime             Maximum VQE optimizer time (seconds)."
-"  --spsa                Enable SPSA gradient estimation (2 evals) instead of forward difference (N+1 evals)."
+"  --spsa                Enable SPSA gradient estimation (2 evals) instead of coordinate differences (N+1 evals)."
 "  --init-params         [For VQE only] Initial parameters: single value (repeat for all) or file with comma-separated values."
 "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt."
 "OPTIONAL (ADAPT-VQE)"
@@ -435,7 +435,7 @@ The module supports multiple gradient estimation methods for optimization:
 
 **Numerical gradients (default for derivative-based optimizers):**
 
-- Uses forward finite difference with step size 1e-5
+- With `--grad-step h` (default `1e-5`), standard VQE evaluates each parameter at `x+h`. The ADAPT inner optimizer evaluates it at `x-h`, which corresponds to a forward step in the legacy excitation amplitude `t = -x`.
 - Requires N+1 function evaluations per gradient
 - More accurate for smooth functions
 
@@ -475,6 +475,8 @@ Creates `hamiltonian.txt-adapt_params.txt` with full ADAPT state including:
 The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration. New checkpoints put `# NWQ-Sim Pauli rotation convention: current` directly after each `# Iteration` line. An older checkpoint can acquire a current-convention iteration when you resume with `--adapt-save`. For an unmarked checkpoint written with the corrected rotation, insert the comment directly after every `# Iteration` line before loading it. In a mixed checkpoint, leave iterations written with the legacy rotation unmarked.
 
 A complete iteration includes its energy, declared parameter count, operator indices and one value per parameter. Each line ends with a newline, including the last parameter. If a write stops partway through the final iteration, the loader reports the last complete iteration and resumes from it. A file with no complete iteration or with a malformed earlier iteration gives an error. Loading alone leaves the file intact. When `--adapt-save` writes the next iteration to that same file, it first removes the incomplete suffix.
+
+When you resume from a separate backup file with `--adapt-load backup --adapt-save`, the solver writes to `{hamiltonian_path}-adapt_params.txt`. If the output file already contains data, its bytes through the selected iteration must match the backup. Saving the first new iteration replaces any later history in the output file. To keep that history, move the output file aside before resuming.
 
 ### Memory and Performance Monitoring
 

@@ -1,6 +1,7 @@
 #include "execution/adapt_runner.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -252,10 +253,6 @@ struct MpiGuard
                                const std::vector<std::size_t> &selected_indices,
                                double energy)
     {
-      if (!out.is_open())
-      {
-        return;
-      }
       out << std::setprecision(std::numeric_limits<double>::max_digits10);
       out << std::endl;
       out << "# Iteration " << iteration << std::endl;
@@ -283,6 +280,7 @@ struct MpiGuard
 
     struct adapt_state
     {
+      std::uintmax_t complete_bytes = 0;
       bool current_convention = false;
       std::string pool_name;
       std::size_t symmetry_level = 0;
@@ -402,7 +400,38 @@ struct MpiGuard
       if (!completed) throw std::runtime_error("No complete iteration in ADAPT checkpoint: " + filename);
       if (pending || unterminated_line)
         tail = incomplete_tail{last_complete_end, line_end};
+      completed->complete_bytes = last_complete_end;
       return std::move(*completed);
+    }
+
+    bool matches_checkpoint_prefix(const std::string &source, const std::string &destination,
+                                   std::uintmax_t bytes)
+    {
+      std::ifstream backup(source, std::ios::binary), output(destination, std::ios::binary);
+      std::array<char, 8192> backup_chunk, output_chunk;
+      while (bytes > 0)
+      {
+        const auto n = std::min<std::uintmax_t>(bytes, backup_chunk.size());
+        if (!backup.read(backup_chunk.data(), n) || !output.read(output_chunk.data(), n) ||
+            !std::equal(backup_chunk.begin(), backup_chunk.begin() + n, output_chunk.begin()))
+          return false;
+        bytes -= n;
+      }
+      return true;
+    }
+
+    void propagate_root_error(std::string error)
+    {
+#ifdef VQE_ENABLE_MPI
+      int length = static_cast<int>(error.size());
+      MPI_Bcast(&length, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      if (length > 0)
+      {
+        error.resize(length);
+        MPI_Bcast(error.data(), length, MPI_CHAR, 0, MPI_COMM_WORLD);
+      }
+#endif
+      if (!error.empty()) throw std::runtime_error(error);
     }
 
     // Helper function to check if optimizer needs gradients based on algorithm name
@@ -424,7 +453,7 @@ struct MpiGuard
       bool compute_gradient = false;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
-      double gradient_step = 1e-5;     // Forward-difference step size
+      double gradient_step = 1e-5;
     };
 
     template <typename Backend>
@@ -515,19 +544,20 @@ struct MpiGuard
           {
             const double x_original = x[i];
 
-            // Forward difference: grad[i] = [E(x + ε) - E(x)] / ε
-            circuit_ref.set_parameter(i, x_original + epsilon);
+            // The UCCSD pool uses x = -t for the legacy excitation amplitude t.
+            // Stepping t forward by h therefore evaluates E(x-h), and d/dx = -d/dt.
+            circuit_ref.set_parameter(i, x_original - epsilon);
             ctx->backend->reset();
             ctx->backend->apply(circuit_ref);
-            const double energy_plus = ctx->backend->expectation(*ctx->terms).real();
+            const double energy_minus = ctx->backend->expectation(*ctx->terms).real();
             ++(*ctx->eval_count);
 
-            if (!std::isfinite(energy_plus))
+            if (!std::isfinite(energy_minus))
             {
-              throw std::runtime_error("Non-finite energy_plus at param " + std::to_string(i));
+              throw std::runtime_error("Non-finite energy at displaced parameter " + std::to_string(i));
             }
 
-            grad[i] = (energy_plus - energy) / epsilon;
+            grad[i] = (energy - energy_minus) / epsilon;
             // std::cout << ">>>>>>>>>> DEBUG: grad[" << i << "] = " << grad[i] << std::endl;
             circuit_ref.set_parameter(i, x_original);
           }
@@ -586,9 +616,10 @@ struct MpiGuard
                               const vqe_options &options,
                               const std::string &hamiltonian_path)
   {
+    int world_rank = 0;
 #ifdef VQE_ENABLE_MPI
 	MpiGuard guard;
-	int world_rank = 0, world_size = 1;
+	int world_size = 1;
 	MPI_Comm_rank(MPI_COMM_WORLD, &world_rank);
 	MPI_Comm_size(MPI_COMM_WORLD, &world_size);
 #endif
@@ -609,6 +640,7 @@ struct MpiGuard
 
     // Load state from file if requested
     std::size_t start_iteration = 0;
+    std::uintmax_t restart_end = 0;
     std::optional<incomplete_tail> tail;
     if (!options.adapt_load_state_file.empty())
     {
@@ -654,6 +686,7 @@ struct MpiGuard
       }
 
       start_iteration = loaded_state.iteration;
+      restart_end = loaded_state.complete_bytes;
       result.initial_energy = loaded_state.energy;
       result.energy = loaded_state.energy;
 
@@ -669,30 +702,50 @@ struct MpiGuard
 
     std::ofstream param_file;
     const std::string output_filename = hamiltonian_path + "-adapt_params.txt";
+    auto checkpoint_io = [&](auto write) {
+      std::string error;
+      if (world_rank == 0)
+      {
+        try
+        {
+          write();
+        }
+        catch (const std::exception &ex)
+        {
+          error = "Cannot save ADAPT checkpoint " + output_filename + ": " + ex.what();
+        }
+      }
+      propagate_root_error(error);
+    };
     if (options.adapt_save_params)
     {
-#ifdef VQE_ENABLE_MPI
-      // Only rank 0 should write to file in MPI mode
-      if (world_rank == 0)
-#endif
-      {
-        // If resuming, append to existing file
-        if (start_iteration > 0)
+      checkpoint_io([&] {
+        param_file.exceptions(std::ios::failbit | std::ios::badbit);
+        param_file.open(output_filename, start_iteration ? std::ios::app | std::ios::ate : std::ios::out);
+        const auto output_size = static_cast<std::uintmax_t>(param_file.tellp());
+        if (start_iteration && std::filesystem::equivalent(output_filename, options.adapt_load_state_file))
         {
-          param_file.open(output_filename, std::ios::app | std::ios::ate);
+          if (output_size < restart_end || (tail && output_size != tail->file_bytes))
+            throw std::runtime_error("ADAPT checkpoint changed after recovery. Reopen it before saving");
         }
-        else
+        else if (output_size == 0)
         {
-          param_file.open(output_filename);
-        }
-        if (param_file.is_open() && param_file.tellp() == 0)
-        {
+          tail.reset();
           param_file << "# ADAPT-VQE Parameters for " << hamiltonian_path << std::endl;
           param_file << "# Pool: " << ansatz.pool_name() << std::endl;
           param_file << "# Symmetry level: " << ansatz.symmetry_level() << std::endl;
           param_file << std::endl;
         }
-      }
+        else
+        {
+          if (output_size < restart_end ||
+              !matches_checkpoint_prefix(options.adapt_load_state_file, output_filename, restart_end))
+            throw std::runtime_error("Destination history differs from the backup. Move the destination aside before resuming.");
+          tail.reset();
+          if (output_size > restart_end)
+            tail = incomplete_tail{restart_end, output_size};
+        }
+      });
     }
 
     if (options.verbose)
@@ -896,25 +949,10 @@ struct MpiGuard
       int num_evals = 0;
       nlopt::result status = nlopt::FAILURE;
 #ifdef VQE_ENABLE_MPI
-      int opt_failed = 0;
       std::string opt_error;
       auto sync_opt_result = [&]()
       {
-        MPI_Bcast(&opt_failed, 1, MPI_INT, 0, MPI_COMM_WORLD);
-
-        int error_len = (world_rank == 0) ? static_cast<int>(opt_error.size()) : 0;
-        MPI_Bcast(&error_len, 1, MPI_INT, 0, MPI_COMM_WORLD);
-
-        std::string error_msg;
-        if (error_len > 0)
-        {
-          error_msg.resize(static_cast<std::size_t>(error_len));
-          if (world_rank == 0)
-          {
-            std::copy(opt_error.begin(), opt_error.end(), error_msg.begin());
-          }
-          MPI_Bcast(error_msg.data(), error_len, MPI_CHAR, 0, MPI_COMM_WORLD);
-        }
+        propagate_root_error(opt_error);
 
         int status_code = (world_rank == 0) ? static_cast<int>(status) : 0;
         MPI_Bcast(&status_code, 1, MPI_INT, 0, MPI_COMM_WORLD);
@@ -926,15 +964,6 @@ struct MpiGuard
         {
           const int param_count = static_cast<int>(current_params.size());
           MPI_Bcast(current_params.data(), param_count, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-        }
-
-        if (opt_failed != 0)
-        {
-          if (error_msg.empty())
-          {
-            error_msg = "NLopt optimization failed with unknown error";
-          }
-          throw std::runtime_error(error_msg);
         }
       };
 
@@ -1005,7 +1034,6 @@ struct MpiGuard
                                       ", params=" + std::to_string(current_params.size()) +
                                       ", needs_grad=" + std::to_string(needs_grad) + "): " + ex.what();
 #ifdef VQE_ENABLE_MPI
-          opt_failed = 1;
           opt_error = message;
 #else
           throw std::runtime_error(message);
@@ -1057,11 +1085,7 @@ struct MpiGuard
 
       if (options.adapt_save_params)
       {
-#ifdef VQE_ENABLE_MPI
-        // Only rank 0 should write to file in MPI mode
-        if (world_rank == 0)
-#endif
-        {
+        checkpoint_io([&] {
           std::vector<std::string> current_labels;
           for (auto idx : ansatz.selected_indices())
           {
@@ -1070,7 +1094,7 @@ struct MpiGuard
               current_labels.push_back(pool_excitations[idx].label);
             }
           }
-          if (tail && param_file.is_open() && std::filesystem::equivalent(output_filename, options.adapt_load_state_file))
+          if (tail)
           {
             if (std::filesystem::file_size(output_filename) != tail->file_bytes)
               throw std::runtime_error("ADAPT checkpoint changed after recovery. Reopen it before saving");
@@ -1079,7 +1103,7 @@ struct MpiGuard
           }
           save_adapt_parameters(param_file, iter + 1, current_params, current_labels,
                               ansatz.selected_indices(), optimized_energy);
-        }
+        });
       }
 
       if (options.adapt_energy_tolerance > 0.0 &&

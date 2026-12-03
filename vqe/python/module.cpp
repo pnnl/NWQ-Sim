@@ -517,7 +517,7 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("gradient_step must be positive");
           }
           opts.gradient_step = step;
-        }, "Forward-difference step size for optimizer gradients")
+        }, "One-sided finite-difference step size for optimizer gradients")
       .def_property("status_interval", [](const vqe::vqe_options &opts)
                     { return opts.status_interval; }, [](vqe::vqe_options &opts, std::size_t interval)
                     {

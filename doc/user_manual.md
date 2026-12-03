@@ -215,7 +215,7 @@ Run the executable program with the desired command-line arguments to adjust pro
   - NVGPU_MPI
   - AMDGPU
 
-- `-b, --backend <BACKEND>`: Sets the backend for your program to the specified one. The backend name string is case-insensitive.
+- `-b, --backend <BACKEND>`: Selects the backend (case-insensitive). OpenMP and MPI support only statevector simulation. Use `-b CPU` for density-matrix simulation on a CPU.
 
 - `-s, --shots <SHOTS>`: Configures the total number of shots.
 

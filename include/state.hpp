@@ -28,9 +28,9 @@ namespace NWQSim
         } // constructor
         virtual ~QuantumState() {} // virtual destructor
 
-        virtual void print_config(std::string sim_backend)
+        virtual void print_config(std::string)
         {
-            Config::printConfig(i_proc, sim_backend);
+            Config::printConfig(i_proc, sim_type == SimType::SV ? "sv" : "dm");
         };
 
         virtual void reset_state() = 0;

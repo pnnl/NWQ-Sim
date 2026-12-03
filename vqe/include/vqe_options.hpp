@@ -38,7 +38,7 @@ namespace vqe
     std::size_t max_evaluations = 100;
     double relative_tolerance = -1.0;
     double absolute_tolerance = 1e-6;
-    double gradient_step = 1e-5; // Forward-difference step for optimizer gradients
+    double gradient_step = 1e-5; // One-sided finite-difference step for optimizer gradients
     double stop_value = -std::numeric_limits<double>::infinity();
     double max_time = -1.0;
     double iteration_improvement_tolerance = 1e-8;
