@@ -65,8 +65,9 @@ Internally, it supports arbitrary 1 or 2 qubit gates for optimization and extens
 
 ## About DM-Sim
 
-DM-Sim is implemented in C++/CUDA/HIP for general density-matrix quantum circuit simulation with noise. It needs to load backend device calibration data (including topology, T1, T2, SPAM, etc.) as a json file for runtime configuration to the simulator instance.  
-We use an array to store the internal gate representations and perform density matrix gate fusion (with more restrictions compared to state-vector) for advanced performance.  
+DM-Sim is implemented in C++/CUDA/HIP for general density-matrix quantum circuit simulation with or without noise. To simulate device noise, it needs to load backend device calibration data (including topology, T1, T2, SPAM, etc.) as a json file for runtime configuration to the simulator instance.
+
+We use an array to store the internal gate representations and perform density matrix gate fusion (with more restrictions compared to state-vector) for advanced performance.
 
 ![alt text](img/dmsim_pip.png)
 

@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <optional>
+#include <type_traits>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -26,6 +30,7 @@
 #endif
 #include "hamiltonian_parser.hpp"
 #include "jw_transform.hpp"
+#include "../parameter_file.hpp"
 #include <sys/resource.h>
 
 namespace vqe
@@ -251,9 +256,10 @@ struct MpiGuard
       {
         return;
       }
-      out << std::setprecision(16);
+      out << std::setprecision(std::numeric_limits<double>::max_digits10);
       out << std::endl;
       out << "# Iteration " << iteration << std::endl;
+      out << parameter_file::marker << " " << parameter_file::current << std::endl;
       out << "# Energy: " << energy << std::endl;
       out << "# Number of parameters: " << parameters.size() << std::endl;
       out << "# Operator indices: ";
@@ -277,163 +283,126 @@ struct MpiGuard
 
     struct adapt_state
     {
+      bool current_convention = false;
       std::string pool_name;
       std::size_t symmetry_level = 0;
       std::size_t iteration = 0;
       double energy = 0.0;
       std::vector<std::size_t> operator_indices;
       std::vector<double> parameters;
-      std::vector<std::string> operator_labels;
     };
 
-    bool load_adapt_state(const std::string &filename, adapt_state &state, std::string &error)
+    struct incomplete_tail
     {
-      std::ifstream file(filename);
-      if (!file.is_open())
-      {
-        error = "Could not open file: " + filename;
-        return false;
-      }
+      std::uintmax_t valid_bytes;
+      std::uintmax_t file_bytes;
+    };
 
+    template<class Number>
+    Number checkpoint_number(const std::string &text, const char *field)
+    {
+      std::istringstream input(text);
+      input >> std::ws;
+      Number value;
+      if ((std::is_unsigned_v<Number> && input.peek() == '-') || !(input >> value) ||
+          !std::isfinite(value) || !(input >> std::ws).eof())
+        throw std::runtime_error(std::string("Invalid ") + field + " in ADAPT checkpoint");
+      return value;
+    }
+
+    adapt_state load_adapt_state(const std::string &filename, std::optional<incomplete_tail> &tail)
+    {
+      std::ifstream file(filename, std::ios::binary);
+      if (!file) throw std::runtime_error("Could not open ADAPT checkpoint: " + filename);
+      std::string pool;
+      std::optional<std::size_t> symmetry, declared_count;
+      bool header_current = false, has_energy = false, has_indices = false;
+      std::optional<adapt_state> pending, completed;
+      std::uintmax_t last_complete_end = 0, line_end = 0;
+      auto complete = [&]() {
+        return pending && has_energy && has_indices && declared_count &&
+               pending->operator_indices.size() == *declared_count && pending->parameters.size() == *declared_count;
+      };
+      auto commit = [&](std::uintmax_t end) {
+        if (!complete()) throw std::runtime_error("Incomplete delimited iteration in ADAPT checkpoint: " + filename);
+        completed = std::move(*pending);
+        pending.reset();
+        last_complete_end = end;
+      };
+
+      bool unterminated_line = false;
       std::string line;
-      adapt_state latest_state;
-      bool found_pool = false;
-      bool found_symmetry = false;
-      bool in_iteration = false;
-
       while (std::getline(file, line))
       {
-        // Skip empty lines
-        if (line.empty()) {
-          if (in_iteration) {
-            // End of iteration block, save this as latest state
-            state = latest_state;
-            in_iteration = false;
-          }
+        const auto line_start = line_end;
+        line_end += line.size();
+        // A numeric prefix can itself be a valid number. Only consume a line
+        // after its newline has reached disk, even if every declared value fits.
+        if (file.eof()) { unterminated_line = true; break; }
+        ++line_end;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty())
+        {
+          if (pending) commit(line_end);
           continue;
         }
-
-        // Parse header info
-        if (line.find("# Pool: ") == 0)
+        if (line.compare(0, parameter_file::marker.size(), parameter_file::marker) == 0 &&
+            parameter_file::take_current_marker(line))
         {
-          latest_state.pool_name = line.substr(8);
-          found_pool = true;
-          continue;
+          if (pending) pending->current_convention = true;
+          else header_current = true;
         }
-
-        if (line.find("# Symmetry level: ") == 0)
+        else if (line.rfind("# Pool: ", 0) == 0 && !pending)
+          pool = line.substr(8);
+        else if (line.rfind("# Symmetry level: ", 0) == 0 && !pending)
+          symmetry = checkpoint_number<std::size_t>(line.substr(18), "symmetry level");
+        else if (line.rfind("# Iteration ", 0) == 0)
         {
-          try {
-            latest_state.symmetry_level = std::stoull(line.substr(18));
-            found_symmetry = true;
-          } catch (...) {
-            error = "Invalid symmetry level in file";
-            return false;
-          }
-          continue;
+          if (pending) commit(line_start);
+          if (pool.empty() || !symmetry) throw std::runtime_error("Missing pool or symmetry level in ADAPT checkpoint");
+          pending.emplace();
+          pending->pool_name = pool;
+          pending->symmetry_level = *symmetry;
+          pending->current_convention = header_current;
+          pending->iteration = checkpoint_number<std::size_t>(line.substr(12), "iteration number");
+          if (pending->iteration == 0) throw std::runtime_error("ADAPT checkpoint iteration must be positive");
+          declared_count.reset();
+          has_energy = has_indices = false;
         }
-
-        // Parse iteration block
-        if (line.find("# Iteration ") == 0)
+        else if (pending && line.rfind("# Energy: ", 0) == 0 && !has_energy)
         {
-          in_iteration = true;
-          latest_state.operator_indices.clear();
-          latest_state.parameters.clear();
-          latest_state.operator_labels.clear();
-          try {
-            latest_state.iteration = std::stoull(line.substr(12));
-          } catch (...) {
-            error = "Invalid iteration number in file";
-            return false;
-          }
-          continue;
+          pending->energy = checkpoint_number<double>(line.substr(10), "energy");
+          has_energy = true;
         }
-
-        if (line.find("# Energy: ") == 0)
+        else if (pending && line.rfind("# Number of parameters: ", 0) == 0 && !declared_count)
+          declared_count = checkpoint_number<std::size_t>(line.substr(24), "parameter count");
+        else if (pending && line.rfind("# Operator indices: ", 0) == 0 && !has_indices)
         {
-          try {
-            latest_state.energy = std::stod(line.substr(10));
-          } catch (...) {
-            error = "Invalid energy value in file";
-            return false;
-          }
-          continue;
-        }
-
-        if (line.find("# Operator indices: ") == 0)
-        {
-          std::string indices_str = line.substr(20);
-          std::istringstream iss(indices_str);
+          std::string indices = line.substr(20);
+          if (!indices.empty() && indices.back() == ',') throw std::runtime_error("Missing ADAPT operator index");
+          std::istringstream stream(indices);
           std::string token;
-          while (std::getline(iss, token, ','))
-          {
-            // Trim whitespace
-            token.erase(0, token.find_first_not_of(" \t"));
-            token.erase(token.find_last_not_of(" \t") + 1);
-            try {
-              latest_state.operator_indices.push_back(std::stoull(token));
-            } catch (...) {
-              error = "Invalid operator index in file";
-              return false;
-            }
-          }
-          continue;
+          while (std::getline(stream, token, ','))
+            pending->operator_indices.push_back(checkpoint_number<std::size_t>(token, "operator index"));
+          has_indices = true;
         }
-
-        // Parse parameter lines (format: "# label::value")
-        if (line.find("::") != std::string::npos)
-        {
-          std::size_t pos = line.find("::");
-          std::string label_part = line.substr(0, pos);
-          std::string value_part = line.substr(pos + 2);
-
-          // Extract label (remove "# " prefix if present)
-          std::string label;
-          if (label_part.size() > 2 && label_part[0] == '#' && label_part[1] == ' ')
-          {
-            label = label_part.substr(2);
-          }
-
-          try {
-            double value = std::stod(value_part);
-            latest_state.parameters.push_back(value);
-            if (!label.empty())
-            {
-              latest_state.operator_labels.push_back(label);
-            }
-          } catch (...) {
-            error = "Invalid parameter value in file";
-            return false;
-          }
-          continue;
-        }
+        else if (pending && line.find("::") != std::string::npos)
+          pending->parameters.push_back(checkpoint_number<double>(line.substr(line.find("::") + 2), "parameter"));
+        else if (pending || completed || line.front() != '#' || line.find("::") != std::string::npos ||
+                 line.rfind("# Energy:", 0) == 0 || line.rfind("# Number of parameters:", 0) == 0 ||
+                 line.rfind("# Operator indices:", 0) == 0)
+          throw std::runtime_error("Unexpected line in ADAPT checkpoint: " + line);
+        if (pending && declared_count &&
+            (pending->parameters.size() > *declared_count ||
+             (has_indices && pending->operator_indices.size() != *declared_count)))
+          throw std::runtime_error("ADAPT checkpoint counts disagree with the declared parameter count");
       }
-
-      // Save final iteration if we were in one
-      if (in_iteration)
-      {
-        state = latest_state;
-      }
-
-      if (!found_pool)
-      {
-        error = "File does not contain pool name";
-        return false;
-      }
-
-      if (!found_symmetry)
-      {
-        error = "File does not contain symmetry level";
-        return false;
-      }
-
-      if (state.iteration == 0)
-      {
-        error = "No valid iteration found in file";
-        return false;
-      }
-
-      return true;
+      if (!file.eof() || file.bad()) throw std::runtime_error("Could not read ADAPT checkpoint: " + filename);
+      if (!unterminated_line && complete()) commit(line_end);
+      if (!completed) throw std::runtime_error("No complete iteration in ADAPT checkpoint: " + filename);
+      if (pending || unterminated_line)
+        tail = incomplete_tail{last_complete_end, line_end};
+      return std::move(*completed);
     }
 
     // Helper function to check if optimizer needs gradients based on algorithm name
@@ -640,14 +609,13 @@ struct MpiGuard
 
     // Load state from file if requested
     std::size_t start_iteration = 0;
+    std::optional<incomplete_tail> tail;
     if (!options.adapt_load_state_file.empty())
     {
-      adapt_state loaded_state;
-      std::string load_error;
-      if (!load_adapt_state(options.adapt_load_state_file, loaded_state, load_error))
-      {
-        throw std::runtime_error("Failed to load ADAPT state: " + load_error);
-      }
+      auto loaded_state = load_adapt_state(options.adapt_load_state_file, tail);
+      if (tail)
+        std::cerr << "[adapt] Incomplete checkpoint tail. Resuming from complete iteration "
+                  << loaded_state.iteration << " in " << options.adapt_load_state_file << '\n';
 
       // Validate loaded state matches current configuration
       if (loaded_state.symmetry_level != ansatz.symmetry_level())
@@ -658,6 +626,8 @@ struct MpiGuard
       }
 
       // Rebuild circuit with loaded operators
+      if (loaded_state.pool_name != ansatz.pool_name())
+        throw std::runtime_error("ADAPT checkpoint pool differs from the selected operator pool");
       ansatz.reset_circuit();
       for (std::size_t idx : loaded_state.operator_indices)
       {
@@ -677,6 +647,7 @@ struct MpiGuard
                                 std::to_string(loaded_state.parameters.size()) +
                                 ", circuit has " + std::to_string(circ.parameters().size()));
       }
+      if (!loaded_state.current_convention) parameter_file::convert_legacy(circ, loaded_state.parameters);
       for (std::size_t i = 0; i < loaded_state.parameters.size(); ++i)
       {
         circ.set_parameter(i, loaded_state.parameters[i]);
@@ -697,6 +668,7 @@ struct MpiGuard
     }
 
     std::ofstream param_file;
+    const std::string output_filename = hamiltonian_path + "-adapt_params.txt";
     if (options.adapt_save_params)
     {
 #ifdef VQE_ENABLE_MPI
@@ -704,22 +676,21 @@ struct MpiGuard
       if (world_rank == 0)
 #endif
       {
-        std::string output_filename = hamiltonian_path + "-adapt_params.txt";
         // If resuming, append to existing file
         if (start_iteration > 0)
         {
-          param_file.open(output_filename, std::ios::app);
+          param_file.open(output_filename, std::ios::app | std::ios::ate);
         }
         else
         {
           param_file.open(output_filename);
-          if (param_file.is_open())
-          {
-            param_file << "# ADAPT-VQE Parameters for " << hamiltonian_path << std::endl;
-            param_file << "# Pool: " << ansatz.pool_name() << std::endl;
-            param_file << "# Symmetry level: " << ansatz.symmetry_level() << std::endl;
-            param_file << std::endl;
-          }
+        }
+        if (param_file.is_open() && param_file.tellp() == 0)
+        {
+          param_file << "# ADAPT-VQE Parameters for " << hamiltonian_path << std::endl;
+          param_file << "# Pool: " << ansatz.pool_name() << std::endl;
+          param_file << "# Symmetry level: " << ansatz.symmetry_level() << std::endl;
+          param_file << std::endl;
         }
       }
     }
@@ -1098,6 +1069,13 @@ struct MpiGuard
             {
               current_labels.push_back(pool_excitations[idx].label);
             }
+          }
+          if (tail && param_file.is_open() && std::filesystem::equivalent(output_filename, options.adapt_load_state_file))
+          {
+            if (std::filesystem::file_size(output_filename) != tail->file_bytes)
+              throw std::runtime_error("ADAPT checkpoint changed after recovery. Reopen it before saving");
+            std::filesystem::resize_file(output_filename, tail->valid_bytes);
+            tail.reset();
           }
           save_adapt_parameters(param_file, iter + 1, current_params, current_labels,
                               ansatz.selected_indices(), optimized_energy);

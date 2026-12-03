@@ -18,6 +18,8 @@
 #include <hip/hip_runtime.h>
 #include <assert.h>
 #include <random>
+#include <cstdint>
+#include <ctime>
 #include <complex.h>
 #include <hip/hip_cooperative_groups.h>
 #include <vector>
@@ -216,7 +218,9 @@ public:
         hipSafeCall(hipMemset(m_real, 0, sv_size_per_gpu));
         hipSafeCall(hipMemset(m_imag, 0, sv_size_per_gpu));
         SAFE_ALOC_GPU(sim_gpu, sizeof(Simulation));
-        rng.seed(time(0));
+        std::uint32_t seed = static_cast<std::uint32_t>(std::time(nullptr));
+        MPI_Bcast(&seed, 1, MPI_UINT32_T, 0, comm_global);
+        rng.seed(seed);
     }
 
     ~Simulation()
@@ -882,7 +886,7 @@ public:
     {
         hipSafeCall(hipSetDevice(0));
 #ifdef PRINT_KERNEL_TRACE
-        double* sim_times;
+        double* sim_times = nullptr;
         double sim_time;
         cpu_timer sim_timer;
         if (i_gpu == 0)
@@ -916,7 +920,7 @@ public:
         
         MPI_Barrier(MPI_COMM_WORLD);
         MPI_Gather(&sim_time, 1, MPI_DOUBLE,
-                &sim_times[i_gpu], 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                sim_times, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
         if (i_gpu ==0)
         {
             double avg_sim_time = 0;
@@ -959,9 +963,9 @@ public:
 
         MPI_Barrier(MPI_COMM_WORLD);
         MPI_Gather(sv_real_cpu, m_gpu, MPI_DOUBLE,
-                &sv_diag_real[i_gpu*m_gpu], m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                sv_diag_real, m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
         MPI_Gather(sv_imag_cpu, m_gpu, MPI_DOUBLE,
-                &sv_diag_imag[i_gpu*m_gpu], m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                sv_diag_imag, m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
         MPI_Barrier(MPI_COMM_WORLD);
 
         if (i_gpu == 0) 

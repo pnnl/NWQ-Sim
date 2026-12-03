@@ -130,7 +130,7 @@ Example – ADAPT-VQE with checkpointing (the parameter values are saved under t
 ```bash
 ./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt --adapt-save --adapt-log-memory
 # To resume from checkpoint:
-./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt --adapt-load qe/example_hamiltonians/H4_4_0.9_xacc.hamil-adapt_params.txt
+./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt --adapt-load vqe/example_hamiltonians/H4_4_0.9_xacc.hamil-adapt_params.txt
 ```
 
 Example – ADAPT-VQE with SPSA gradient and GPU acceleration:
@@ -417,6 +417,18 @@ This repeats the value for all parameters in the ansatz.
 
 Creates `hamiltonian.txt-vqe_params.txt` with the final optimized parameters.
 
+#### Reading parameters from earlier releases
+
+Standard UCCSD and ADAPT-VQE print, save and return every excitation amplitude with the opposite sign from the legacy convention. A legacy amplitude $t$ corresponds to $-t$ in the current convention. To pass a legacy amplitude vector directly to the standard C++ or Python VQE interface, negate each entry. The CLI applies this sign change when loading an unmarked legacy parameter file or checkpoint. For CUDA and HIP builds predating PR 49, also check the angle scaling below.
+
+NWQ-Sim applies the Pauli rotation $\exp(-i\theta P/2)$. Earlier versions used the opposite rotation direction when the Pauli string $P$ contained an odd number of Y operators. When `--init-params` reads an unmarked file, it converts the angles for the gates in the chosen ansatz. A parameter shared by several odd-Y rotations changes sign once. Parameters used only by even-Y rotations keep their values. A nonzero parameter shared across both parities can require incompatible signs, in which case the loader reports the parameter index.
+
+New `--save-params` files end the numeric row with the comment `# NWQ-Sim Pauli rotation convention: current`. The loader uses marked values directly. When supplying a hand-written file in the current convention, or a file saved by a development build that already had the corrected rotation, add this comment after the final value. For example, `0.1, -0.2 # NWQ-Sim Pauli rotation convention: current` sets the first two parameters to 0.1 and −0.2. A scalar supplied directly to `--init-params` uses the current convention.
+
+`qflow_nwqsim` keeps the QFlow amplitude convention for initial parameters, optimizer bounds and labeled outputs. To use a standard UCCSD VQE input vector in the current Pauli convention with the same ansatz settings in QFlow, negate each excitation parameter. The four-argument QFlow interface takes its inputs in memory. ExaChem maps the labeled output to T1/T2 tensors using its orbital ordering and antisymmetry signs, and reads those tensors for cycle restarts.
+
+CUDA and HIP builds predating [PR 49](https://github.com/pnnl/NWQ-Sim/pull/49) also used $\theta$ where the current kernel uses $\theta/2$. If a file came from one of those builds, double its Pauli angles before the sign conversion to reproduce the original rotations. The old file does not identify the producing backend or build.
+
 ### Gradient Methods
 
 The module supports multiple gradient estimation methods for optimization:
@@ -460,7 +472,9 @@ Creates `hamiltonian.txt-adapt_params.txt` with full ADAPT state including:
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --adapt --adapt-load hamiltonian.txt-adapt_params.txt
 ```
 
-The optimizer validates that symmetry settings match and resumes from the saved iteration.
+The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration. New checkpoints put `# NWQ-Sim Pauli rotation convention: current` directly after each `# Iteration` line. An older checkpoint can acquire a current-convention iteration when you resume with `--adapt-save`. For an unmarked checkpoint written with the corrected rotation, insert the comment directly after every `# Iteration` line before loading it. In a mixed checkpoint, leave iterations written with the legacy rotation unmarked.
+
+A complete iteration includes its energy, declared parameter count, operator indices and one value per parameter. Each line ends with a newline, including the last parameter. If a write stops partway through the final iteration, the loader reports the last complete iteration and resumes from it. A file with no complete iteration or with a malformed earlier iteration gives an error. Loading alone leaves the file intact. When `--adapt-save` writes the next iteration to that same file, it first removes the incomplete suffix.
 
 ### Memory and Performance Monitoring
 

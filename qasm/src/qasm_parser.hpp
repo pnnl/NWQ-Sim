@@ -791,10 +791,11 @@ void qasm_parser::classify_measurements()
 {
     bool final_measurements = true;
 
-    for (IdxType i = list_gates->size() - 1; i >= 0; i--)
-        if (list_gates->at(i).name == MEASURE)
+    for (auto it = list_gates->rbegin(); it != list_gates->rend(); ++it)
+    {
+        if (it->name == MEASURE)
         {
-            list_gates->at(i).final_measurements = final_measurements;
+            it->final_measurements = final_measurements;
 
             // Measured classical registers are the output (don't measure all qubits)
             measure_all = false;
@@ -802,7 +803,16 @@ void qasm_parser::classify_measurements()
                 multi_shot = true; // If there are intermediate measurements, we need to run the circuit multiple times
         }
         else
+        {
+            // A conditional measurement selects classical-register output
+            // for every shot, including shots on which its branch is skipped.
+            if (it->name == IF)
+                for (const auto &instruction : *it->conditional_inst)
+                    if (instruction.name == MEASURE)
+                        measure_all = false;
             final_measurements = false;
+        }
+    }
 }
 
 map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format, IdxType repetition)

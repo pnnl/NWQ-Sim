@@ -52,14 +52,13 @@ namespace NWQSim
             // set GPUs and communication
 
             comm_global = MPI_COMM_WORLD;
-            nvshmemx_init_attr_t attr;
-            MPI_Comm comm = comm_global;
-            attr.mpi_comm = &comm;
-            nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr);
+            // Each MPI rank is launched with one visible GPU.
+            cudaSafeCall(cudaSetDevice(0));
+            nvshmemx_init_attr_t attr{};
+            attr.mpi_comm = &comm_global;
+            NVSHMEM_CHECK(nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr));
             n_gpus = nvshmem_n_pes();
             i_proc = nvshmem_my_pe();
-            // always be 0 since 1-MPI maps to 1-GPU
-            cudaSafeCall(cudaSetDevice(0));
 
             gpu_scale = floor(log((double)n_gpus + 0.5) / log(2.0));
             lg2_m_gpu = n_qubits - gpu_scale;
@@ -90,7 +89,7 @@ namespace NWQSim
             m_real = (ValType *)nvshmem_malloc(sv_size_per_gpu);
             m_imag = (ValType *)nvshmem_malloc(sv_size_per_gpu);
             cudaCheckError();
-            gpu_mem += sv_size_per_gpu * 4;
+            gpu_mem = sv_size_per_gpu * 4;
 
             // GPU memory initilization
             cudaSafeCall(cudaMemcpy(sv_real, sv_real_cpu, sv_size_per_gpu,
@@ -99,7 +98,11 @@ namespace NWQSim
                                     cudaMemcpyHostToDevice));
             cudaSafeCall(cudaMemset(m_real, 0, sv_size_per_gpu));
             cudaSafeCall(cudaMemset(m_imag, 0, sv_size_per_gpu));
-            rng.seed(Config::RANDOM_SEED);
+            // A distributed measurement compares one draw with every PE's
+            // probability interval. The time-based default can differ across PEs.
+            int seed = Config::RANDOM_SEED;
+            MPI_Bcast(&seed, 1, MPI_INT, 0, comm_global);
+            set_seed(seed);
         }
 
         ~SV_CUDA_MPI()
@@ -116,10 +119,7 @@ namespace NWQSim
 
             SAFE_FREE_HOST_CUDA(results);
 
-            // SAFE_FREE_GPU(randoms_gpu);
-            // SAFE_FREE_GPU(gates_gpu);
-            // SAFE_FREE_HOST_CUDA(randoms);
-            // SAFE_FREE_HOST_CUDA(results);
+            SAFE_FREE_GPU(gates_gpu);
             nvshmem_finalize();
         }
 
@@ -234,6 +234,8 @@ namespace NWQSim
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
+            if (origional_gates == 0)
+                return;
 
             IdxType n_measures = prepare_measure(circuit->get_gates());
 
@@ -251,7 +253,7 @@ namespace NWQSim
             cudaSafeCall(cudaMemcpy(sv_gpu, this,
                                     sizeof(SV_CUDA_MPI), cudaMemcpyHostToDevice));
 
-            double *sim_times;
+            double *sim_times = nullptr;
             double sim_time;
             gpu_timer sim_timer;
 
@@ -303,7 +305,7 @@ namespace NWQSim
             {
                 MPI_Barrier(MPI_COMM_WORLD);
                 MPI_Gather(&sim_time, 1, MPI_DOUBLE,
-                           &sim_times[i_proc], 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                           sim_times, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
                 if (i_proc == 0)
                 {
                     double avg_sim_time = 0;
@@ -1385,7 +1387,8 @@ namespace NWQSim
             ValType prob_of_one = m_real[0];
             grid.sync();
 
-            if (rand < prob_of_one)
+            const bool measured_one = rand < prob_of_one;
+            if (measured_one)
             {
                 ValType factor = 1. / sqrt(prob_of_one);
                 for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
@@ -1422,7 +1425,7 @@ namespace NWQSim
                 }
             }
             if (tid == 0)
-                results_gpu[cur_index] = (rand <= prob_of_one ? 1 : 0);
+                results_gpu[cur_index] = measured_one;
             BARR_NVSHMEM;
         }
 
@@ -1504,92 +1507,7 @@ namespace NWQSim
             BARR_NVSHMEM;
 
             if (i_proc != 0 && tid == 0)
-                nvshmem_longlong_get(results_gpu, results_gpu, repetition, 0);
-            BARR_NVSHMEM;
-        }
-
-        __device__ __inline__ void MAV1_GATE(const IdxType repetition, const IdxType cur_index)
-        {
-            grid_group grid = this_grid();
-            const IdxType n_size = (IdxType)1 << (n_qubits);
-            const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            // ValType *m_real = m_real;
-            // ValType *m_imag = m_imag;
-            for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-            {
-                m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-            grid.sync();
-
-            // local parallel prefix sum
-            for (IdxType d = 0; d < (lg2_m_gpu); d++)
-            {
-                IdxType step = (IdxType)1 << (d + 1);
-                for (IdxType k = tid * step; k < m_gpu; k += step * blockDim.x * gridDim.x)
-                {
-                    m_real[(k + ((IdxType)1 << (d + 1)) - 1)] += m_real[k + ((IdxType)1 << d) - 1];
-                }
-                grid.sync();
-            }
-            if (tid == 0)
-            {
-                m_imag[0] = m_real[m_gpu - 1]; // local sum
-                m_real[m_gpu - 1] = 0;
-            }
-            grid.sync();
-            for (IdxType d = (lg2_m_gpu)-1; d >= 0; d--)
-            {
-                IdxType step = (IdxType)1 << (d + 1);
-                for (IdxType k = tid * step; k < m_gpu - 1; k += step * blockDim.x * gridDim.x)
-                {
-                    ValType tmp = m_real[k + ((IdxType)1 << d) - 1];
-                    ValType tmp2 = m_real[(k + ((IdxType)1 << (d + 1)) - 1)];
-                    m_real[k + ((IdxType)1 << d) - 1] = tmp2;
-                    m_real[(k + ((IdxType)1 << (d + 1)) - 1)] = tmp + tmp2;
-                }
-                grid.sync();
-            }
-            BARR_NVSHMEM;
-
-            if (i_proc == 0 && tid == 0) // first GPU
-            {
-                ValType partial = 0;
-                for (IdxType g = 0; g < n_gpus; g++)
-                {
-                    nvshmem_double_p(&m_imag[1], partial, g);
-                    ValType inc = nvshmem_double_g(&m_imag[0], g);
-                    partial += inc;
-                }
-                ValType purity = fabs(partial);
-                if (fabs(purity - 1.0) > ERROR_BAR)
-                    printf("MA: Purity Check fails with %lf\n", purity);
-            }
-
-            BARR_NVSHMEM;
-            for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-            {
-                m_real[i] += m_imag[1];
-            }
-
-            BARR_NVSHMEM;
-            for (IdxType j = tid; j < n_size; j += blockDim.x * gridDim.x)
-            {
-                IdxType local_gpu = j >> (lg2_m_gpu);
-                if (local_gpu == i_proc)
-                {
-                    ValType lower = LOCAL_G_CUDA_MPI(m_real, j);
-                    ValType upper = (j + 1 == n_size) ? 1 : PGAS_G(m_real, j + 1);
-                    for (IdxType i = 0; i < repetition; i++)
-                    {
-                        ValType r = randoms_gpu[cur_index + i];
-                        if (lower <= r && r < upper)
-                            nvshmem_longlong_p(&results_gpu[cur_index + i], j, 0);
-                    }
-                }
-            }
-            BARR_NVSHMEM;
-            if (i_proc != 0 && tid == 0)
-                nvshmem_longlong_get(results_gpu, results_gpu, repetition, 0);
+                nvshmem_longlong_get(results_gpu + cur_index, results_gpu + cur_index, repetition, 0);
             BARR_NVSHMEM;
         }
 
@@ -1654,6 +1572,9 @@ namespace NWQSim
             {
                 if (qubit >= lg2_m_gpu) // remote qubit, need switch
                 {
+                    // All PEs must read the reduced probability at PE 0 before
+                    // that PE reuses m_real for its partner's amplitudes.
+                    BARR_NVSHMEM;
                     IdxType pair_gpu = (i_proc) ^ ((IdxType)1 << (qubit - (lg2_m_gpu)));
                     assert(pair_gpu != i_proc);
                     ValType *sv_real_remote = m_real;

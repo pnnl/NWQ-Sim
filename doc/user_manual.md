@@ -225,13 +225,13 @@ Run the executable program with the desired command-line arguments to adjust pro
 
 - `--sim <METHOD>`: Sets the simulation method. Available options:
   - `sv`: Statevector simulation.
-  - `dm`: Density Matrix simulation. When using `dm`, the given circuit must contain only IBM basis gates and 2-qubit gates that are included in the device configuration file specified passed with `--device`.
+  - `dm`: Density-matrix simulation. For an ideal circuit, select `--sim dm` and omit `--device`. Supported unitary gates, including H, U and CX, act on the density matrix as $\rho \mapsto U\rho U^\dagger$.
 
 - `--random_seed <INT>`: Sets the random seed for the simulation.
 
 - `-v, --verbose`: Enables verbose simulation trace.
 
-- `--device <FILE_PATH>`: Sets the path to a device configuration JSON file for density matrix simulation. This automatically selects the Density Matrix simulator.
+- `--device <FILE_PATH>`: Loads a device calibration JSON file, enables noise and selects density-matrix simulation. Use basis gates supported by the noise model and two-qubit operations on pairs present in the calibration. See the [IBMQ basis gate table](../README.md#noisy-simulation-for-ibmq-devices).
 
 - `--layout <FILE_PATH>`: Specifies the path to a JSON file mapping logical qubits to physical qubits.
 
@@ -240,8 +240,7 @@ Run the executable program with the desired command-line arguments to adjust pro
 - `-h, --help`: Prints the help message.
 
 - `-f, --fidelity`: Calculates the fidelity resulting from quantum noise channels. **Notes**:
-  - This runs **both** the Statevector and Density Matrix simulators, so the given circuit must contain only IBM basis gates and 2-qubit gates that are passed with `--device`.
-  - Make sure a device noise profile is provided with `--device`, otherwise, the fidelity will always be 1 (useful for debugging).
+  - The statevector simulator provides the ideal reference. Supply `--device` to compare it with the calibrated density-matrix simulation. Without calibration, both simulators evolve the ideal circuit, so a unitary circuit starting from the same pure state should give fidelity one up to numerical roundoff.
   - If running with `-backend NVGPU_MPI`, the Statevector simulator will only run on the root node, while the Density Matrix simulator will run on all nodes.
 
 - `--metrics`: Prints the metrics of the executed circuit.

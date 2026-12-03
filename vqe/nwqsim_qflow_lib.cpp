@@ -225,7 +225,10 @@ std::tuple<double, bool, std::vector<std::pair<std::vector<int>, double>>> qflow
   }
 
   vqe::uccsd_ansatz ansatz(env, options.trotter_steps, options.symmetry_level);
-  ansatz.build();
+  // Convert the generator here so initial parameters, optimizer bounds and
+  // labeled outputs all use QFlow's amplitude convention. ExaChem applies
+  // its own orbital ordering and signs when writing T1/T2 for cycle restarts.
+  ansatz.build_for_qflow();
 
   auto result = vqe::run_default_vqe_with_ansatz(ansatz, pauli_terms, options);
 

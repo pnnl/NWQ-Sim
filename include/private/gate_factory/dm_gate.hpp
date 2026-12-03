@@ -16,6 +16,7 @@
 
 #include "noise_util.hpp"
 #include "noise_model.hpp"
+#include "sv_gate.hpp"
 #include "../sim_gate.hpp"
 
 #include "../../gate.hpp"
@@ -26,9 +27,44 @@ namespace NWQSim
     DMGate generateDMGate(NoiseModel noise_model, OP gate_op, int q1, int q2, double theta);
     void getMeasureSP(NoiseModel noise_model, std::complex<double> *gate_sp, int qubit_index, bool relaxation_noise = false);
 
-    std::vector<DMGate> getDMGates(const std::vector<Gate> &gates, const IdxType n_qubits)
+    std::vector<DMGate> getDMGates(std::vector<Gate> gates, const IdxType n_qubits)
     {
         std::vector<DMGate> sim_dm_gates;
+
+        if (!Config::ENABLE_NOISE)
+        {
+            for (auto &g : gates)
+            {
+                if (g.op_name == OP::DELAY)
+                    g.op_name = OP::ID;
+                else if (g.op_name == OP::CRI || g.op_name == OP::C1 || g.op_name == OP::C2 ||
+                         g.op_name == OP::C4 || g.op_name == OP::EXPECT)
+                    throw std::invalid_argument("Unsupported density-matrix operation: " + std::string(OP_NAMES[g.op_name]));
+            }
+
+            sim_dm_gates.reserve(gates.size());
+            for (const auto &g : GateFactory::getInstance().getSVGates(gates))
+            {
+                if (g.op_name == OP::MOD_NOISE)
+                    continue;
+                if (g.op_name == OP::M || g.op_name == OP::MA || g.op_name == OP::RESET)
+                {
+                    sim_dm_gates.emplace_back(g.op_name, g.qubit, g.ctrl);
+                    continue;
+                }
+                const int dim = g.op_name == OP::C1 ? 2 : 4;
+                std::complex<double> unitary[16], conjugate[16], channel[256];
+                for (int i = 0; i < dim * dim; ++i)
+                    unitary[i] = {g.gm_real[i], g.gm_imag[i]};
+                // In the DM kernels' gate order the column wires precede the row
+                // wires, so rho -> U rho U† acts as conjugate(U) tensor U.
+                conjbar(unitary, conjugate, dim);
+                kronProd(conjugate, unitary, 1.0, channel, dim);
+                sim_dm_gates.emplace_back(dim == 2 ? OP::C2 : OP::C4, g.qubit, g.ctrl);
+                sim_dm_gates.back().set_gm(channel, dim * dim);
+            }
+            return sim_dm_gates;
+        }
 
         NoiseModel noise_model(Config::device_noise_file, Config::device_layout_file, Config::device_layout_str);
 

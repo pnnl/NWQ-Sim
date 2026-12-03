@@ -28,6 +28,7 @@
 #include "execution/vqe_runner.hpp"
 #include "hamiltonian_parser.hpp"
 #include "jw_transform.hpp"
+#include "src/parameter_file.hpp"
 
 #include <private/nlohmann/json.hpp>
 
@@ -136,7 +137,7 @@ namespace
               << "  --maxeval             Maximum number of function evaluations in VQE optimization (default 100).\n"
               << "  --maxtime             Maximum VQE optimizer time (seconds).\n"
               << "  --spsa                Enable SPSA gradient estimation (2 evals) instead of forward difference (N+1 evals).\n"
-              << "  --init-params         [For VQE only] Initial parameters: single value (repeat for all) or file with comma-separated values.\n"
+              << "  --init-params         [For VQE only] Current scalar or saved CSV file. Unmarked files use legacy Pauli rotations.\n"
               << "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt.\n"
               << "OPTIONAL (ADAPT-VQE)\n"
               << "  --adapt               Enable ADAPT-VQE instead of standard VQE.\n"
@@ -257,25 +258,22 @@ namespace
   }
 
   // Parse initial parameters: either a single value or a file with comma-separated values
-  bool parse_initial_parameters(const std::string &input, std::size_t expected_size,
+  bool parse_initial_parameters(const std::string &input, const vqe::circuit &circuit,
                                 std::vector<double> &params, std::string &error)
   {
+    const auto expected_size = circuit.parameters().size();
     params.clear();
 
     // Try to parse as a single double value
     try
     {
-      double value = std::stod(input);
-      // It's a single value - repeat for all parameters
-      if (expected_size > 0)
+      std::size_t end;
+      const double value = std::stod(input, &end);
+      if (input.find_first_not_of(" \t\r\n", end) == std::string::npos)
       {
-        params.assign(expected_size, value);
+        params.assign(expected_size ? expected_size : 1, value);
+        return true;
       }
-      else
-      {
-        params.push_back(value);  // Will be repeated later when size is known
-      }
-      return true;
     }
     catch (...)
     {
@@ -290,9 +288,11 @@ namespace
       return false;
     }
 
+    bool current = false;
     std::string line;
     while (std::getline(file, line))
     {
+      if (vqe::parameter_file::take_current_marker(line)) current = true;
       // Split by comma
       std::stringstream ss(line);
       std::string token;
@@ -336,6 +336,7 @@ namespace
       params.resize(expected_size);
     }
 
+    if (!current) vqe::parameter_file::convert_legacy(circuit, params);
     return true;
   }
 
@@ -934,7 +935,7 @@ namespace
       std::string error;
       std::vector<double> init_params;
 
-      if (!parse_initial_parameters(config.init_params_input, param_count, init_params, error))
+      if (!parse_initial_parameters(config.init_params_input, ansatz.get_circuit(), init_params, error))
       {
         std::cerr << "Error parsing initial parameters: " << error << std::endl;
         return EXIT_FAILURE;
@@ -1005,9 +1006,9 @@ namespace
         for (std::size_t i = 0; i < result.parameters.size(); ++i)
         {
           if (i > 0) param_file << ", ";
-          param_file << std::setprecision(16) << result.parameters[i];
+          param_file << std::setprecision(std::numeric_limits<double>::max_digits10) << result.parameters[i];
         }
-        param_file << std::endl;
+        param_file << " " << vqe::parameter_file::marker << " " << vqe::parameter_file::current << std::endl;
         param_file.close();
         std::cout << "[vqe] Saved " << result.parameters.size()
                   << " optimized parameters to: " << param_file_path << std::endl;

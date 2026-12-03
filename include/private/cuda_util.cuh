@@ -21,10 +21,15 @@
 // CLUSTER BASED
 #define PGAS_P(arr, i, val) nvshmem_double_p(&(arr)[(i) & ((m_gpu) - 1)], (val), ((i) >> (lg2_m_gpu)))
 #define PGAS_G(arr, i) nvshmem_double_g(&(arr)[(i) & ((m_gpu) - 1)], ((i) >> (lg2_m_gpu)))
-#define BARR_NVSHMEM                         \
-    if (threadIdx.x == 0 && blockIdx.x == 0) \
-        nvshmem_barrier_all();               \
-    grid.sync();
+// One thread enters the PE barrier after all workers issue their operations.
+// The second grid barrier releases local readers after remote completion.
+#define BARR_NVSHMEM                              \
+    do {                                          \
+        grid.sync();                              \
+        if (threadIdx.x == 0 && blockIdx.x == 0)  \
+            nvshmem_barrier_all();                \
+        grid.sync();                              \
+    } while (0)
 
 #define LOCAL_G_CUDA_MPI(arr, i) arr[(i) & (m_gpu - 1)]
 #define LOCAL_P_CUDA_MPI(arr, i, val) arr[(i) & (m_gpu - 1)] = val;

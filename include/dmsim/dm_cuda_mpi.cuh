@@ -59,14 +59,12 @@ namespace NWQSim
             // set GPUs and communication
 
             comm_global = MPI_COMM_WORLD;
-            nvshmemx_init_attr_t attr;
-            MPI_Comm comm = comm_global;
-            attr.mpi_comm = &comm;
-            nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr);
+            cudaSafeCall(cudaSetDevice(0));
+            nvshmemx_init_attr_t attr{};
+            attr.mpi_comm = &comm_global;
+            NVSHMEM_CHECK(nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr));
             n_gpus = nvshmem_n_pes();
             i_proc = nvshmem_my_pe();
-            // always be 0 since 1-MPI maps to 1-GPU
-            cudaSafeCall(cudaSetDevice(0));
 
             gpu_scale = floor(log((double)n_gpus + 0.5) / log(2.0));
             lg2_m_gpu = 2 * n_qubits - gpu_scale;
@@ -94,7 +92,7 @@ namespace NWQSim
             m_real = (ValType *)nvshmem_malloc(dm_size_per_gpu);
             m_imag = (ValType *)nvshmem_malloc(dm_size_per_gpu);
             cudaCheckError();
-            gpu_mem += dm_size_per_gpu * 4;
+            gpu_mem = dm_size_per_gpu * 4;
 
             // GPU memory initilization
             cudaSafeCall(cudaMemcpy(dm_real, dm_real_cpu, dm_size_per_gpu,
@@ -103,7 +101,10 @@ namespace NWQSim
                                     cudaMemcpyHostToDevice));
             cudaSafeCall(cudaMemset(m_real, 0, dm_size_per_gpu));
             cudaSafeCall(cudaMemset(m_imag, 0, dm_size_per_gpu));
-            rng.seed(Config::RANDOM_SEED);
+            // All partitions must use the same draw for each measurement.
+            int seed = Config::RANDOM_SEED;
+            MPI_Bcast(&seed, 1, MPI_INT, 0, comm_global);
+            set_seed(seed);
         }
 
         ~DM_CUDA_MPI()
@@ -231,7 +232,7 @@ namespace NWQSim
             cudaSafeCall(cudaMemcpy(dm_gpu, this,
                                     sizeof(DM_CUDA_MPI), cudaMemcpyHostToDevice));
 
-            double *sim_times;
+            double *sim_times = nullptr;
             double sim_time;
             gpu_timer sim_timer;
 
@@ -285,7 +286,7 @@ namespace NWQSim
             {
                 MPI_Barrier(MPI_COMM_WORLD);
                 MPI_Gather(&sim_time, 1, MPI_DOUBLE,
-                           &sim_times[i_proc], 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                           sim_times, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
                 if (i_proc == 0)
                 {
                     double avg_sim_time = 0;
@@ -1677,7 +1678,7 @@ namespace NWQSim
             }
             BARR_NVSHMEM;
             if (i_proc != 0 && tid == 0)
-                nvshmem_longlong_get(results_gpu, results_gpu, repetition, 0);
+                nvshmem_longlong_get(results_gpu + cur_index, results_gpu + cur_index, repetition, 0);
             BARR_NVSHMEM;
         }
 

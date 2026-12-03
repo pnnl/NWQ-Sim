@@ -10,6 +10,8 @@
 
 std::vector<std::pair<std::string, std::complex<double>>> parseHamiltonianFile(const std::string &filename);
 
+// Initial parameters, optimizer bounds and returned excitation amplitudes all
+// use QFlow's coupled-cluster sign convention.
 std::tuple<double, bool, std::vector<std::pair<std::vector<int>, double>>> qflow_nwqsim(
     const std::vector<std::pair<std::string, std::complex<double>>> &hamiltonian_ops,
     int n_part,
