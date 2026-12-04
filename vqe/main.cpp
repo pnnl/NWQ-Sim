@@ -97,6 +97,7 @@ namespace
     std::string optimizer_config_path;
     std::string init_params_input;  // Initial parameters input (single value or file)
     bool save_params = false;  // Save optimized parameters to file
+    bool legacy_gpu_scale = false;  // Double unmarked loaded values (see parameter_file::convert_loaded)
 
     vqe::vqe_options options;
     std::unordered_map<std::string, double> optimizer_params;
@@ -139,6 +140,7 @@ namespace
               << "  --spsa                Enable SPSA gradient estimation (2 evals) instead of coordinate differences (N+1 evals).\n"
               << "  --init-params         [For VQE only] Current scalar or saved CSV file. Unmarked files use legacy Pauli rotations.\n"
               << "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt.\n"
+              << "  --legacy-gpu-scale    Double unmarked --init-params or --adapt-load values saved by GPU runs of CUDA/HIP builds with PR 43 but before PR 49.\n"
               << "OPTIONAL (ADAPT-VQE)\n"
               << "  --adapt               Enable ADAPT-VQE instead of standard VQE.\n"
               << "  -ag, --adapt-gradtol  Operator Gradient norm tolerance (Default 1e-3).\n"
@@ -259,6 +261,7 @@ namespace
 
   // Parse initial parameters: either a single value or a file with comma-separated values
   bool parse_initial_parameters(const std::string &input, const vqe::circuit &circuit,
+                                bool legacy_gpu_scale, bool use_gpu,
                                 std::vector<double> &params, std::string &error)
   {
     const auto expected_size = circuit.parameters().size();
@@ -271,6 +274,11 @@ namespace
       const double value = std::stod(input, &end);
       if (input.find_first_not_of(" \t\r\n", end) == std::string::npos)
       {
+        if (legacy_gpu_scale)
+        {
+          error = "--legacy-gpu-scale applies only to an unmarked parameter file, not to a scalar";
+          return false;
+        }
         params.assign(expected_size ? expected_size : 1, value);
         return true;
       }
@@ -336,7 +344,7 @@ namespace
       params.resize(expected_size);
     }
 
-    if (!current) vqe::parameter_file::convert_legacy(circuit, params);
+    vqe::parameter_file::convert_loaded(circuit, params, current, legacy_gpu_scale, use_gpu, input);
     return true;
   }
 
@@ -726,7 +734,20 @@ namespace
         config.options.adapt_load_state_file = argv[++i];
         continue;
       }
+      if (arg == "--legacy-gpu-scale")
+      {
+        config.legacy_gpu_scale = true;
+        continue;
+      }
       error = "Unrecognized option: " + arg;
+      return false;
+    }
+
+    if (config.legacy_gpu_scale &&
+        (config.options.mode == vqe::run_mode::adapt ? config.options.adapt_load_state_file.empty()
+                                                     : config.init_params_input.empty()))
+    {
+      error = "--legacy-gpu-scale requires a file from --init-params (VQE) or --adapt-load (ADAPT-VQE)";
       return false;
     }
 
@@ -935,7 +956,8 @@ namespace
       std::string error;
       std::vector<double> init_params;
 
-      if (!parse_initial_parameters(config.init_params_input, ansatz.get_circuit(), init_params, error))
+      if (!parse_initial_parameters(config.init_params_input, ansatz.get_circuit(), config.legacy_gpu_scale,
+                                    opts.use_gpu, init_params, error))
       {
         std::cerr << "Error parsing initial parameters: " << error << std::endl;
         return EXIT_FAILURE;
@@ -1074,7 +1096,8 @@ namespace
     auto start = std::chrono::steady_clock::now();
     auto result = vqe::run_adapt_vqe(config.hamiltonian_path,
                                      config.n_particles,
-                                     opts);
+                                     opts,
+                                     config.legacy_gpu_scale);
     auto stop = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(stop - start).count();
 

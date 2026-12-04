@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -51,6 +52,36 @@ inline void convert_legacy(const circuit& circ, std::vector<double>& parameters)
   for (std::size_t i = 0; i < parameters.size(); ++i) {
     if (signs[i] == -1) parameters[i] = -parameters[i];
   }
+}
+
+// Brings values read from a parameter file or checkpoint to the current convention.
+// CUDA and HIP builds that include PR 43 but predate PR 49 applied exp(-i theta P)
+// for each Pauli rotation on the GPU, where the CPU applies exp(-i theta P/2). Every
+// gate angle is linear in the parameters with no offset, so doubling the values a
+// GPU run of those builds saved reproduces its rotations. An unmarked file does not
+// record its backend, so the caller states that origin with legacy_gpu_scale.
+inline void convert_loaded(const circuit& circ, std::vector<double>& parameters, bool marked_current,
+                           bool legacy_gpu_scale, bool warn_gpu_origin, const std::string& source) {
+  if (marked_current) {
+    if (legacy_gpu_scale) {
+      throw std::invalid_argument("--legacy-gpu-scale applies only to unmarked values, but " + source +
+                                  " is marked with the current rotation convention");
+    }
+    return;
+  }
+  if (legacy_gpu_scale) {
+    for (const auto& gate : circ.gates()) {
+      if (gate.parametrized && gate.kind != gate_kind::pauli_rotation) {
+        throw std::invalid_argument("--legacy-gpu-scale requires parameters that control only Pauli rotations");
+      }
+    }
+    for (double& value : parameters) value *= 2.;
+  } else if (warn_gpu_origin) {
+    std::cerr << "[warning] " << source << " has no NWQ-Sim Pauli rotation convention marker. If a GPU run of a "
+              << "CUDA or HIP build that includes PR 43 but predates PR 49 saved it, rerun with "
+              << "--legacy-gpu-scale to double its values." << std::endl;
+  }
+  convert_legacy(circ, parameters);
 }
 
 }  // namespace vqe::parameter_file

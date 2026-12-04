@@ -614,7 +614,8 @@ struct MpiGuard
   adapt_result run_adapt_impl(const std::vector<pauli_term> &pauli_terms,
                               adapt_ansatz &ansatz,
                               const vqe_options &options,
-                              const std::string &hamiltonian_path)
+                              const std::string &hamiltonian_path,
+                              bool legacy_gpu_scale)
   {
     int world_rank = 0;
 #ifdef VQE_ENABLE_MPI
@@ -679,7 +680,9 @@ struct MpiGuard
                                 std::to_string(loaded_state.parameters.size()) +
                                 ", circuit has " + std::to_string(circ.parameters().size()));
       }
-      if (!loaded_state.current_convention) parameter_file::convert_legacy(circ, loaded_state.parameters);
+      parameter_file::convert_loaded(circ, loaded_state.parameters, loaded_state.current_convention,
+                                     legacy_gpu_scale, options.use_gpu && world_rank == 0,
+                                     options.adapt_load_state_file);
       for (std::size_t i = 0; i < loaded_state.parameters.size(); ++i)
       {
         circ.set_parameter(i, loaded_state.parameters[i]);
@@ -1156,7 +1159,8 @@ struct MpiGuard
 
   adapt_result run_adapt_vqe(const std::string &hamiltonian_path,
                              std::size_t n_particles,
-                             const vqe_options &options)
+                             const vqe_options &options,
+                             bool legacy_gpu_scale)
   {
     const auto data = read_hamiltonian_file(hamiltonian_path);
     if (data.num_qubits() % 2 != 0)
@@ -1179,7 +1183,7 @@ struct MpiGuard
 #if defined(VQE_ENABLE_CUDA) || defined(VQE_ENABLE_HIP)
     if (options.use_gpu)
     {
-  return run_adapt_impl<backend::statevector_gpu>(pauli_terms, ansatz, options, hamiltonian_path);
+  return run_adapt_impl<backend::statevector_gpu>(pauli_terms, ansatz, options, hamiltonian_path, legacy_gpu_scale);
     }
 #else
     if (options.use_gpu)
@@ -1188,7 +1192,7 @@ struct MpiGuard
     }
 #endif
 
-  return run_adapt_impl<backend::statevector_cpu>(pauli_terms, ansatz, options, hamiltonian_path);
+  return run_adapt_impl<backend::statevector_cpu>(pauli_terms, ansatz, options, hamiltonian_path, legacy_gpu_scale);
   }
 
 } // namespace vqe
