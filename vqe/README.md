@@ -387,7 +387,7 @@ opts.initial_parameters = {0.1, 0.2, 0.3, ...};  // Must match parameter count f
 auto [energy, converged, parameters] = qflow_nwqsim(ham_ops, n_electrons, "NVGPU", opts);
 ```
 
-Each entry of the returned `parameters` pairs the spin-orbital indices of one excitation with its amplitude $t$. The indices are `[i, a]` for $T = a_a^\dagger a_i$ and `[i, j, a, b]` for $T = a_a^\dagger a_b^\dagger a_j a_i$, and the ansatz applies $\exp(t(T - T^\dagger))$ as described in [Default Orbital Ordering in the Output](#default-orbital-ordering-in-the-output).
+Each entry of the returned `parameters` pairs the spin-orbital indices of one excitation with its amplitude $t$. The indices are `[i, a]` for $T = a_a^\dagger a_i$ and `[i, j, a, b]` for $T = a_a^\dagger a_b^\dagger a_j a_i$. With `trotter_steps` set to n, each of the n Trotter steps applies $\exp((t/n)(T - T^\dagger))$, which for one step is the $\exp(t(T - T^\dagger))$ described in [Default Orbital Ordering in the Output](#default-orbital-ordering-in-the-output).
 
 ## Advanced CLI Features
 

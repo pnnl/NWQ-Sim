@@ -305,19 +305,19 @@ namespace vqe
       Backend backend(ansatz.get_circuit().num_qubits());
 
       std::vector<double> parameters(param_count, 0.0);
-      if (options.initial_parameters.size() == param_count)
+      if (!options.initial_parameters.empty())
       {
+        if (options.initial_parameters.size() != param_count)
+        {
+          throw std::invalid_argument("initial_parameters has " + std::to_string(options.initial_parameters.size()) +
+                                      " values, but the ansatz has " + std::to_string(param_count) +
+                                      " parameters (one amplitude per excitation, for any number of Trotter steps)");
+        }
         parameters = options.initial_parameters;
         if (options.verbose)
         {
           std::cout << "[vqe] Using custom initial parameters (" << param_count << " values)" << std::endl;
         }
-      }
-      else if (options.verbose && !options.initial_parameters.empty())
-      {
-        std::cout << "[vqe] Warning: Initial parameters size mismatch (got "
-                  << options.initial_parameters.size() << ", need " << param_count
-                  << "). Using zeros." << std::endl;
       }
 
       if (options.verbose)
