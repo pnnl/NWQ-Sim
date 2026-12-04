@@ -534,18 +534,18 @@ struct MpiGuard
           {
             const double x_original = x[i];
 
-            circuit_ref.set_parameter(i, x_original - epsilon);
+            circuit_ref.set_parameter(i, x_original + epsilon);
             ctx->backend->reset();
             ctx->backend->apply(circuit_ref);
-            const double energy_minus = ctx->backend->expectation(*ctx->terms).real();
+            const double energy_plus = ctx->backend->expectation(*ctx->terms).real();
             ++(*ctx->eval_count);
 
-            if (!std::isfinite(energy_minus))
+            if (!std::isfinite(energy_plus))
             {
               throw std::runtime_error("Non-finite energy at displaced parameter " + std::to_string(i));
             }
 
-            grad[i] = (energy - energy_minus) / epsilon;
+            grad[i] = (energy_plus - energy) / epsilon;
             // std::cout << ">>>>>>>>>> DEBUG: grad[" << i << "] = " << grad[i] << std::endl;
             circuit_ref.set_parameter(i, x_original);
           }
@@ -673,6 +673,7 @@ struct MpiGuard
       }
 
       start_iteration = loaded_state.iteration;
+      result.iterations = start_iteration;
       restart_end = loaded_state.complete_bytes;
       result.initial_energy = loaded_state.energy;
       result.energy = loaded_state.energy;
@@ -856,7 +857,6 @@ struct MpiGuard
 
         converged = true;
         result.energy = base_energy;
-        result.iterations = iter;
         if (options.verbose)
         {
           std::ostringstream oss;
@@ -1092,6 +1092,7 @@ struct MpiGuard
                               ansatz.selected_indices(), optimized_energy);
         });
       }
+      result.iterations = iter + 1;
 
       if (options.adapt_energy_tolerance > 0.0 &&
           std::abs(previous_energy - optimized_energy) < options.adapt_energy_tolerance)
@@ -1103,16 +1104,10 @@ struct MpiGuard
                     << " < tol=" << format_double(options.adapt_energy_tolerance, 6) << std::endl;
 
         }
-        result.iterations = iter + 1;
         converged = true;
         break;
       }
       previous_energy = optimized_energy;
-
-      if (iter + 1 == options.adapt_max_iterations)
-      {
-        result.iterations = iter + 1;
-      }
     }
 
     if (!converged)

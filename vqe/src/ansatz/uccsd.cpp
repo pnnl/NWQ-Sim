@@ -81,22 +81,37 @@ namespace vqe
       return stream.str();
     }
 
+    // The label is the excitation operator T whose amplitude is the circuit
+    // parameter t, so the circuit applies exp(t (T - T^dagger)). The generator
+    // is built from F, the product of `ops` in stored order (annihilators,
+    // then creators), and hermitian_pauli_terms with append_pauli_generators
+    // applies exp(-t (F - F^dagger)). With one or two annihilators, F = -T
+    // when T lists the creators in stored order followed by the annihilators
+    // in reverse, e.g. a_i a_j a_a^dagger a_b^dagger = -a_a^dagger a_b^dagger a_j a_i.
     std::string excitation_label(const std::vector<fermion_operator> &ops, const molecular_environment &env)
     {
       std::string label;
-      bool first = true;
+      auto append = [&](const fermion_operator &op)
+      {
+        if (!label.empty())
+        {
+          label += ' ';
+        }
+        label += op_to_string(op, env);
+      };
       for (const auto &op : ops)
       {
-        const std::string token = op_to_string(op, env);
-        if (!first)
+        if (op.op == operator_kind::creation)
         {
-          label = " " + label;
+          append(op);
         }
-        else
+      }
+      for (auto it = ops.rbegin(); it != ops.rend(); ++it)
+      {
+        if (it->op == operator_kind::annihilation)
         {
-          first = false;
+          append(*it);
         }
-        label = token + label;
       }
       return label;
     }

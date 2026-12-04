@@ -86,47 +86,6 @@ namespace
            value == "HIP_MPI";
   }
 
-  std::vector<std::string> collect_parameter_labels(const vqe::uccsd_ansatz &ansatz)
-  {
-    std::vector<std::string> labels;
-    const auto &map = ansatz.excitation_parameter_map();
-    labels.reserve(map.size());
-    for (const auto &excitation : ansatz.excitations())
-    {
-      if (map.find(excitation.label) != map.end() &&
-          std::find(labels.begin(), labels.end(), excitation.label) == labels.end())
-      {
-        labels.push_back(excitation.label);
-      }
-    }
-    return labels;
-  }
-
-  std::vector<int> parse_parameter_label(const std::string &label)
-  {
-    std::vector<int> indices;
-    std::istringstream stream(label);
-    std::string token;
-    while (stream >> token)
-    {
-      if (token == "+")
-      {
-        continue;
-      }
-      if (!token.empty() && token.back() == '^')
-      {
-        token.pop_back();
-      }
-      if (token.empty())
-      {
-        continue;
-      }
-      indices.push_back(static_cast<int>(std::stoi(token)));
-    }
-    std::reverse(indices.begin(), indices.end());
-    return indices;
-  }
-
 } // namespace
 
 std::vector<std::pair<std::string, std::complex<double>>> parseHamiltonianFile(const std::string &filename)
@@ -229,22 +188,26 @@ std::tuple<double, bool, std::vector<std::pair<std::vector<int>, double>>> qflow
 
   auto result = vqe::run_default_vqe_with_ansatz(ansatz, pauli_terms, options);
 
+  // Each parameter is reported with the spin-orbital indices of its excitation,
+  // annihilators then creators: [i, a] for a_a^dagger a_i and [i, j, a, b] for
+  // a_a^dagger a_b^dagger a_j a_i, the operator whose amplitude is the value.
   std::vector<std::pair<std::vector<int>, double>> parameter_output;
-  const auto labels = collect_parameter_labels(ansatz);
   const auto &map = ansatz.excitation_parameter_map();
-  for (const auto &label : labels)
+  const auto &ansatz_env = ansatz.environment();
+  for (const auto &excitation : ansatz.excitations())
   {
-    const auto it = map.find(label);
-    if (it == map.end())
+    const auto it = map.find(excitation.label);
+    if (it == map.end() || it->second >= result.parameters.size())
     {
       continue;
     }
-    const std::size_t index = it->second;
-    if (index >= result.parameters.size())
+    std::vector<int> indices;
+    indices.reserve(excitation.operators.size());
+    for (const auto &op : excitation.operators)
     {
-      continue;
+      indices.push_back(static_cast<int>(ansatz_env.qubit_index(op.orbital_index, op.orbital, op.spin_state)));
     }
-    parameter_output.emplace_back(parse_parameter_label(label), result.parameters[index]);
+    parameter_output.emplace_back(std::move(indices), result.parameters[it->second]);
   }
 
   return {result.energy, result.converged, parameter_output};

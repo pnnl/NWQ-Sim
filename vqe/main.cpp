@@ -1087,7 +1087,7 @@ namespace
     std::cout << "Converged              : " << (result.converged ? "yes" : "no") << std::endl;
 
     std::cout << "\n[adapt] Optimization details:" << std::endl;
-    std::cout << "  Iterations executed   : " << result.iterations << std::endl;
+    std::cout << "  Iterations completed  : " << result.iterations << std::endl;
     std::cout << "  Energy evaluations    : " << result.energy_evaluations << std::endl;
     // std::cout << std::setprecision(16);
     // std::cout << "  Initial energy        : " << result.initial_energy << std::endl;

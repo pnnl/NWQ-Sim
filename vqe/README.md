@@ -387,6 +387,8 @@ opts.initial_parameters = {0.1, 0.2, 0.3, ...};  // Must match parameter count f
 auto [energy, converged, parameters] = qflow_nwqsim(ham_ops, n_electrons, "NVGPU", opts);
 ```
 
+Each entry of the returned `parameters` pairs the spin-orbital indices of one excitation with its amplitude $t$. The indices are `[i, a]` for $T = a_a^\dagger a_i$ and `[i, j, a, b]` for $T = a_a^\dagger a_b^\dagger a_j a_i$, and the ansatz applies $\exp(t(T - T^\dagger))$ as described in [Default Orbital Ordering in the Output](#default-orbital-ordering-in-the-output).
+
 ## Advanced CLI Features
 
 ### Parameter Management
@@ -423,7 +425,7 @@ The module supports multiple gradient estimation methods for optimization:
 
 **Numerical gradients (default for derivative-based optimizers):**
 
-- With `--grad-step h` (default `1e-5`), standard VQE evaluates each parameter at `x+h`. The ADAPT inner optimizer evaluates it at `x-h`.
+- With `--grad-step h` (default `1e-5`), standard VQE and the ADAPT inner optimizer evaluate each parameter at `x+h`.
 - Requires N+1 function evaluations per gradient
 - More accurate for smooth functions
 
@@ -460,7 +462,7 @@ Creates `hamiltonian.txt-adapt_params.txt` with full ADAPT state including:
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --adapt --adapt-load hamiltonian.txt-adapt_params.txt
 ```
 
-The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration.
+The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration. In a resumed run, `-am` limits the number of new iterations. New iterations continue the numbering in the checkpoint, and the reported number of ADAPT iterations includes the iterations loaded from it.
 
 A complete iteration includes its energy, declared parameter count, operator indices and one value per parameter. Each line ends with a newline, including the last parameter. If a write stops partway through the final iteration, the loader reports the last complete iteration and resumes from it. A file with no complete iteration or with a malformed earlier iteration gives an error. Loading alone leaves the file intact. When `--adapt-save` writes the next iteration to that same file, it first removes the incomplete suffix.
 
@@ -550,43 +552,36 @@ gives
 
 ```
 --------- Result Summary ---------
-Method                 : VQE, Symmetry Level = 2
-Ansatz                 : UCCSD Minimal
-# Ham. Pauli Strings   : 197
-Operator Stats         : 26 operators, 15 parameters, and 3428 Gates
-Circuit Stats          : 1934 depth, 1988 1q gates, 1440 2q gates, 0.315 gate density
-Optimization terminated: Function tolerance reached
-# function eval.       : 673
-Evaluation Time        : 0 hrs 0 mins 1.3581 secs
-Final objective value  : -1.9947639715805670
+Method                 : VQE
+Symmetry level         : 2
+# Hamiltonian terms    : 185
+# Evaluations          : 688
+Converged              : yes
+Final objective value  : -1.994763971465417
+Initial objective value: -1.829137412352677
+Objective delta        : -0.1656265591127404
+Evaluation time        : 0.2691 seconds
+Operator stats         : 26 operators, 15 unique parameters, 15 total parameters
+Circuit stats          : 164 gates (4 1q, 0 2q, 160 Pauli rotations)
 Final parameters:
-  2^ 0 :: -0.0045417680471343
-  6^ 4 :: -0.0045417680471343
-  3^ 0 :: -0.0000072708605015
-  7^ 4 :: -0.0000072708605015
-  2^ 1 :: -0.0000086624570434
-  6^ 5 :: -0.0000086624570434
-  3^ 1 :: -0.0072011151790247
-  7^ 5 :: -0.0072011151790247
-  3^ 2^ 1 0 :: 0.0559262141883256
-  7^ 6^ 5 4 :: 0.0559262141883256
-  6^ 2^ 4 0 :: -0.0953014244963014
-  7^ 2^ 4 0 :: -0.0000130689432080
-  6^ 3^ 4 0 :: -0.0000130689432080
-  6^ 2^ 5 0 :: 0.0000125812063835
-  6^ 2^ 4 1 :: 0.0000125812063835
-  7^ 2^ 5 0 :: 0.1753959843323752
-  6^ 3^ 4 1 :: 0.1753959843323752
-  7^ 3^ 4 0 :: -0.1781937728268054
-  6^ 3^ 5 0 :: 0.1262203587657208
-  7^ 2^ 4 1 :: 0.1262203587657208
-  7^ 3^ 5 0 :: 0.0000102348263700
-  7^ 3^ 4 1 :: 0.0000102348263700
-  6^ 2^ 5 1 :: -0.3725823551270946
-  7^ 2^ 5 1 :: 0.0000003964811323
-  6^ 3^ 5 1 :: 0.0000003964811323
-  7^ 3^ 5 1 :: -0.0810860032080360
+    2^ 0 :: -0.004538353669976969
+    3^ 0 :: 1.075865476657577e-05
+    2^ 1 :: 5.899263122298629e-06
+    3^ 1 :: -0.007195838728140535
+    2^ 3^ 1 0 :: 0.05591734340087718
+    2^ 6^ 4 0 :: -0.09530591278027951
+    2^ 7^ 4 0 :: 5.138858650308338e-07
+    2^ 6^ 5 0 :: 2.483383606385681e-06
+    2^ 7^ 5 0 :: 0.1754014128790037
+    3^ 7^ 4 0 :: -0.1782194895702381
+    3^ 6^ 5 0 :: 0.1262214152984972
+    3^ 7^ 5 0 :: -5.816806986159893e-06
+    2^ 6^ 5 1 :: -0.3726057453674173
+    2^ 7^ 5 1 :: -8.835917172875123e-06
+    3^ 7^ 5 1 :: -0.081083201640505
 ```
+
+Each line under `Final parameters` gives an excitation operator $T$ and its amplitude $t$, and the ansatz applies $\exp(t(T - T^\dagger))$ for that excitation. For example, `2^ 0 :: -0.004538353669976969` is the amplitude of $a_2^\dagger a_0$, and `2^ 3^ 1 0 :: 0.05591734340087718` is the amplitude of $a_2^\dagger a_3^\dagger a_1 a_0$. At symmetry levels above 0, excitations related by symmetry share one parameter, and the summary lists one excitation for each parameter.
 
 The default orbital ordering is XACC/Qiskit. For H4 example, the spin orbital ordering is like
 
