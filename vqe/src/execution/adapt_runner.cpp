@@ -424,15 +424,6 @@ struct MpiGuard
       if (!error.empty()) throw std::runtime_error(error);
     }
 
-    // Helper function to check if optimizer needs gradients based on algorithm name
-    inline bool optimizer_needs_gradient(nlopt::algorithm algo)
-    {
-      const std::string name = nlopt_algorithm_name(static_cast<nlopt_algorithm>(algo));
-      // Check if algorithm name contains "derivative" (not "no-derivative")
-      // Naming: NLOPT_{G/L}{D/N}_* where D=derivative-based, N=no-derivative
-      return (name.find("derivative-based") != std::string::npos);
-    }
-
     template <typename Backend>
     struct objective_context
     {
@@ -440,7 +431,6 @@ struct MpiGuard
       Backend *backend = nullptr;
       const std::vector<pauli_term> *terms = nullptr;
       std::size_t *eval_count = nullptr;
-      bool compute_gradient = false;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
       double gradient_step = 1e-5;
@@ -473,8 +463,11 @@ struct MpiGuard
         throw std::runtime_error("Non-finite energy value: " + std::to_string(energy));
       }
 
-      // Compute gradients if needed (for derivative-based optimizers like LD_LBFGS)
-      if (ctx->compute_gradient && !grad.empty())
+      // NLopt passes a non-empty `grad` only when the algorithm uses the gradient at
+      // this point. Leave `grad` untouched otherwise: NLopt's C++ wrapper reuses that
+      // empty vector, and filling it would make every later call compute an unused
+      // finite-difference gradient.
+      if (!grad.empty())
       {
         if (ctx->use_spsa_gradient && ctx->rng != nullptr)
         {
@@ -551,10 +544,6 @@ struct MpiGuard
           }
         }
       }
-      else
-      {
-        grad.assign(x.size(), 0.0);
-      }
 
       return energy;
     } // objective_function_impl() ends
@@ -619,7 +608,6 @@ struct MpiGuard
     const double reference_energy = compute_energy(backend, pauli_terms);
     result.initial_energy = reference_energy;
     result.energy = reference_energy;
-    const bool needs_grad = optimizer_needs_gradient(options.adapt_optimizer);
 
     // Honor --seed for reproducibility.
     const unsigned rng_seed = options.random_seed.has_value() ? *options.random_seed
@@ -991,7 +979,7 @@ struct MpiGuard
           }
 
           objective_context<Backend> ctx{&circ, &backend, &pauli_terms, &total_energy_evals,
-                                          needs_grad, options.use_spsa_gradient, &rng,
+                                          options.use_spsa_gradient, &rng,
                                           options.gradient_step};
           opt.set_min_objective(objective_function_impl<Backend>, &ctx);
 
@@ -1038,8 +1026,7 @@ struct MpiGuard
         catch (const std::exception &ex)
         {
           const std::string message = std::string("NLopt optimization failed (iter=") + std::to_string(iter) +
-                                      ", params=" + std::to_string(current_params.size()) +
-                                      ", needs_grad=" + std::to_string(needs_grad) + "): " + ex.what();
+                                      ", params=" + std::to_string(current_params.size()) + "): " + ex.what();
 #ifdef VQE_ENABLE_MPI
           opt_error = message;
 #else

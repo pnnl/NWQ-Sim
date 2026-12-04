@@ -155,15 +155,6 @@ namespace vqe
       std::size_t last_print_eval = 0;
     };
 
-    // Helper function to check if optimizer needs gradients based on algorithm name
-    inline bool optimizer_needs_gradient(nlopt::algorithm algo)
-    {
-      const std::string name = nlopt_algorithm_name(static_cast<nlopt_algorithm>(algo));
-      // Check if algorithm name contains "derivative" (not "no-derivative")
-      // Naming: NLOPT_{G/L}{D/N}_* where D=derivative-based, N=no-derivative
-      return (name.find("derivative-based") != std::string::npos);
-    }
-
     template <typename Backend>
     struct objective_context
     {
@@ -174,7 +165,6 @@ namespace vqe
       double *apply_time = nullptr;
       double *expectation_time = nullptr;
       iteration_logger *logger = nullptr;
-      bool compute_gradient = false;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
       double gradient_step = 1e-5;     // Forward-difference step size
@@ -207,8 +197,11 @@ namespace vqe
       const auto expect_stop = std::chrono::steady_clock::now();
       ++(*ctx->eval_count);
 
-      // Compute gradients if needed (for derivative-based optimizers like LD_LBFGS)
-      if (ctx->compute_gradient && !grad.empty())
+      // NLopt passes a non-empty `grad` only when the algorithm uses the gradient at
+      // this point. Leave `grad` untouched otherwise: NLopt's C++ wrapper reuses that
+      // empty vector, and filling it would make every later call compute an unused
+      // finite-difference gradient.
+      if (!grad.empty())
       {
         if (ctx->use_spsa_gradient && ctx->rng != nullptr)
         {
@@ -279,10 +272,6 @@ namespace vqe
             circuit.set_parameter(i, x_original);
           }
         }
-      }
-      else
-      {
-        grad.assign(x.size(), 0.0);
       }
 
       if (ctx->apply_time != nullptr)
@@ -400,14 +389,13 @@ namespace vqe
       std::size_t eval_count = 0;
       double apply_time = 0.0;
       double expectation_time = 0.0;
-      const bool needs_grad = optimizer_needs_gradient(options.optimizer);
 
       // Honor --seed for reproducibility.
       const unsigned rng_seed = options.random_seed.has_value() ? *options.random_seed
                                                                 : static_cast<unsigned>(std::random_device{}());
       std::mt19937 rng(rng_seed);
       objective_context<Backend> context{&ansatz, &backend, &pauli_terms, &eval_count, &apply_time, &expectation_time, &logger,
-                                          needs_grad, options.use_spsa_gradient, &rng,
+                                          options.use_spsa_gradient, &rng,
                                           options.gradient_step};
       opt.set_min_objective(objective_function_impl<Backend>, &context);
 
