@@ -522,7 +522,7 @@ Operator gradient computation in ADAPT-VQE can be parallelized using MPI:
 mpirun -np 8 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 -b NVGPU --adapt --adapt-maxeval 50
 ```
 
-Each MPI rank evaluates the gradients of a subset of operators, which reduces the wall-clock time for large operator pools. Rank 0 runs the inner optimization of each iteration and prints the results. The reported number of energy evaluations counts the work of all ranks. Standard VQE does not use MPI, so run it as a single process.
+Each MPI rank evaluates the gradients of a subset of operators, which reduces the wall-clock time for large operator pools. Rank 0 runs the inner optimization of each iteration and prints the results. The reported number of energy evaluations includes the operator gradients of all ranks. The reference energy, the energy at the start of each iteration and the optimized energy, which every rank computes, count once. Standard VQE does not use MPI, so run it as a single process.
 On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with scheduler-specific GPU binding).
 
 ## Configuration Reference
@@ -542,7 +542,7 @@ On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with schedu
 
 **Time Limits:** `--maxtime` limits the wall-clock time in seconds of the VQE optimization, or of each ADAPT inner optimization. In the CLI, a value less than or equal to 0 means no limit, which is the default. The Python fields `max_time` and `adapt_max_time` have no limit by default and accept only positive values.
 
-**ADAPT Inner Optimizer:** The inner optimizations of ADAPT-VQE use `LD_LBFGS` by default. The gradient-norm rule assumes that each inner optimization reaches a minimum. If one leaves the amplitudes where the previous iteration ended, with zero for the operators just appended, as `LN_COBYLA` can with a small `--maxeval` and many amplitudes, the state does not change and every later iteration would repeat it, so ADAPT stops and reports that it did not converge.
+**ADAPT Inner Optimizer:** The inner optimizations of ADAPT-VQE use `LD_LBFGS` by default. The gradient-norm rule assumes that each inner optimization reaches a minimum. If one leaves the amplitudes where the previous iteration ended, with zero for the operators just appended, as `LN_COBYLA` can with a small `--maxeval` and many amplitudes, the state does not change and every later iteration would repeat it, so ADAPT stops and reports that it did not converge. This check applies when the iteration is deterministic, that is without `--spsa` and with a local optimizer that draws no random numbers (`LD_LBFGS`, `LD_VAR1`, `LD_VAR2`, the `LD_TNEWTON` variants, `LD_MMA`, `LD_SLSQP`, `LN_COBYLA`, `LN_BOBYQA`, `LN_NEWUOA`, `LN_NEWUOA_BOUND`, `LN_NELDERMEAD`, `LN_SBPLX`). With SPSA or another optimizer, a later iteration can still lower the energy, so ADAPT continues.
 
 **Exit Status:** `nwq_vqe` exits with status 0 when its summary reports `Converged: yes` and with status 1 otherwise, for example when ADAPT-VQE stops at the `-am` iteration limit or because an inner optimization did not change the amplitudes.
 

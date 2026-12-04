@@ -205,7 +205,7 @@ ADAPT-VQE results with circuit evolution.
 - `energy` : `float` - Final ground state energy
 - `parameters` : `list[float]` - Final variational parameters
 - `iterations` : `int` - Number of completed ADAPT iterations
-- `energy_evaluations` : `int` - Total number of energy evaluations
+- `energy_evaluations` : `int` - Total number of energy evaluations. With MPI it includes the operator gradients of all ranks, and counts once the energies that every rank computes.
 - `selected_indices`, `selected_labels` - Pool indices and excitation labels of the operators in the ansatz, in the order they were appended. An operator can appear more than once.
 - `circuit_depth` : `int` - Number of selected operators
 - `converged` : `bool` - Whether ADAPT stopped on its gradient-norm or energy-change tolerance. False when it stopped at the iteration limit, or because an inner optimization left the amplitudes where the previous iteration ended, so that later iterations would have repeated it.

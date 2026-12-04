@@ -58,6 +58,34 @@ struct MpiGuard
 
     constexpr double kCoeffCutoff = 1e-10;
 
+    // NLopt local algorithms that draw no random numbers (COBYLA uses a fixed-seed generator
+    // for its simplex). With one of them and without SPSA, an ADAPT iteration is a function
+    // of the state it starts from.
+    bool is_deterministic_local_optimizer(nlopt::algorithm algorithm)
+    {
+      switch (algorithm)
+      {
+      case nlopt::LD_LBFGS:
+      case nlopt::LD_VAR1:
+      case nlopt::LD_VAR2:
+      case nlopt::LD_TNEWTON:
+      case nlopt::LD_TNEWTON_RESTART:
+      case nlopt::LD_TNEWTON_PRECOND:
+      case nlopt::LD_TNEWTON_PRECOND_RESTART:
+      case nlopt::LD_MMA:
+      case nlopt::LD_SLSQP:
+      case nlopt::LN_COBYLA:
+      case nlopt::LN_BOBYQA:
+      case nlopt::LN_NEWUOA:
+      case nlopt::LN_NEWUOA_BOUND:
+      case nlopt::LN_NELDERMEAD:
+      case nlopt::LN_SBPLX:
+        return true;
+      default:
+        return false;
+      }
+    }
+
     struct parameter_summary
     {
       std::size_t count = 0;
@@ -1121,9 +1149,11 @@ struct MpiGuard
       result.iterations = iter + 1;
 
       // When the optimized amplitudes equal the carried ones, this iteration ends in the state
-      // the previous one ended in, so every later iteration would select the same operators
-      // and stop at the same point.
-      if (current_params == carried_params)
+      // the previous one ended in. If the iteration is deterministic, every later iteration
+      // would select the same operators and stop at the same point. SPSA gradients and
+      // stochastic optimizers can still move in a later iteration, so ADAPT continues then.
+      if (!options.use_spsa_gradient && is_deterministic_local_optimizer(options.adapt_optimizer) &&
+          current_params == carried_params)
       {
         if (world_rank == 0)
         {
