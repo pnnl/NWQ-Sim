@@ -50,7 +50,6 @@ namespace vqe
                  std::size_t symmetry_level = 3);
 
     void build();
-    void build_for_qflow();
 
     [[nodiscard]] const molecular_environment &environment() const { return env_; }
     [[nodiscard]] std::size_t unique_parameter_count() const { return unique_parameters_; }
@@ -63,7 +62,6 @@ namespace vqe
     [[nodiscard]] const char* pool_name() const { return "UCCSD"; }
 
   private:
-    void build_with_excitation_sign(double sign);
     void generate_single_excitations();
     void generate_same_spin_doubles();
     void generate_mixed_spin_doubles();

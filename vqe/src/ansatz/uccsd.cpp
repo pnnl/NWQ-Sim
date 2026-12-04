@@ -47,7 +47,7 @@ namespace vqe
     }
 
     std::vector<pauli_term> hermitian_pauli_terms(const std::vector<fermion_operator> &ops,
-                                                  const molecular_environment &env, double excitation_sign)
+                                                  const molecular_environment &env)
     {
       hamiltonian_data data;
       data.constant = 0.0;
@@ -64,7 +64,7 @@ namespace vqe
         {
           continue;
         }
-        term.coefficient = excitation_sign * value;
+        term.coefficient = value;
         result.push_back(term);
       }
       return result;
@@ -141,21 +141,6 @@ namespace vqe
 
   void uccsd_ansatz::build()
   {
-    // Standard VQE uses exp(-i theta P/2). New parameter files mark this
-    // convention as current. The loader converts unmarked files on read.
-    build_with_excitation_sign(1.0);
-  }
-
-  void uccsd_ansatz::build_for_qflow()
-  {
-    // The Hermitian generator of a real UCCSD excitation has only odd-Y terms.
-    // Reversing its sign makes QFlow amplitude t produce the same rotation
-    // as standard VQE amplitude -t for the same excitation.
-    build_with_excitation_sign(-1.0);
-  }
-
-  void uccsd_ansatz::build_with_excitation_sign(double sign)
-  {
     excitations_.clear();
     excitation_to_parameter_.clear();
     excitation_to_parameter_label_.clear();
@@ -177,7 +162,7 @@ namespace vqe
     pauli_generators_.reserve(excitations_.size());
     for (const auto &excitation : excitations_)
     {
-      pauli_generators_.push_back(hermitian_pauli_terms(excitation.operators, env_, sign));
+      pauli_generators_.push_back(hermitian_pauli_terms(excitation.operators, env_));
     }
 
     circuit_ = circuit(env_.total_qubits());

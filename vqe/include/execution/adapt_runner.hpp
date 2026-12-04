@@ -21,13 +21,8 @@ namespace vqe
     double initial_energy = 0.0;
   };
 
-  // legacy_gpu_scale doubles the parameters of an unmarked checkpoint loaded with
-  // options.adapt_load_state_file. Set it only for a checkpoint that a GPU run of a
-  // CUDA or HIP build including PR 43 but predating PR 49 saved, because those GPU
-  // kernels applied each Pauli rotation with twice the current angle.
   adapt_result run_adapt_vqe(const std::string &hamiltonian_path,
                              std::size_t n_particles,
-                             const vqe_options &options = {},
-                             bool legacy_gpu_scale = false);
+                             const vqe_options &options = {});
 
 } // namespace vqe

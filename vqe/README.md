@@ -92,7 +92,6 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  --spsa                Enable SPSA gradient estimation (2 evals) instead of coordinate differences (N+1 evals)."
 "  --init-params         [For VQE only] Initial parameters: single value (repeat for all) or file with comma-separated values."
 "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt."
-"  --legacy-gpu-scale    Double unmarked --init-params or --adapt-load values saved by GPU runs of CUDA/HIP builds with PR 43 but before PR 49."
 "OPTIONAL (ADAPT-VQE)"
 "  --adapt               Enable ADAPT-VQE instead of standard VQE."
 "  -ag, --adapt-gradtol  Operator Gradient norm tolerance (Default 1e-3)."
@@ -418,27 +417,13 @@ This repeats the value for all parameters in the ansatz.
 
 After a successful optimizer run, the CLI writes the final parameters to `hamiltonian.txt-vqe_params.txt`.
 
-#### Reading parameters from earlier releases
-
-Standard UCCSD and ADAPT-VQE print, save and return every excitation amplitude with the opposite sign from the legacy convention. A legacy amplitude $t$ corresponds to $-t$ in the current convention. To pass a legacy amplitude vector directly to the standard C++ or Python VQE interface, negate each entry. The CLI applies this sign change when loading an unmarked legacy parameter file or checkpoint. For GPU runs of CUDA and HIP builds that include PR 43 but predate PR 49, also check the angle scaling below.
-
-NWQ-Sim applies the Pauli rotation $\exp(-i\theta P/2)$. Earlier versions used the opposite rotation direction when the Pauli string $P$ contained an odd number of Y operators. When `--init-params` reads an unmarked file, it converts the angles for the gates in the chosen ansatz. A parameter shared by several odd-Y rotations changes sign once. Parameters used only by even-Y rotations keep their values. A nonzero parameter shared across both parities can require incompatible signs, in which case the loader reports the parameter index.
-
-New `--save-params` files end the numeric row with the comment `# NWQ-Sim Pauli rotation convention: current`. The loader uses marked values directly. When supplying a hand-written file in the current convention, or a file saved by a development build that already had the corrected rotation, add this comment after the final value. For example, `0.1, -0.2 # NWQ-Sim Pauli rotation convention: current` sets the first two parameters to 0.1 and −0.2. A scalar supplied directly to `--init-params` uses the current convention.
-
-`qflow_nwqsim` keeps the QFlow amplitude convention for initial parameters, optimizer bounds and labeled outputs. To use a standard UCCSD VQE input vector in the current Pauli convention with the same ansatz settings in QFlow, negate each excitation parameter. The four-argument QFlow interface takes its inputs in memory. ExaChem maps the labeled output to T1/T2 tensors using its orbital ordering and antisymmetry signs, and reads those tensors for cycle restarts.
-
-CUDA and HIP builds that include [PR 43](https://github.com/pnnl/NWQ-Sim/pull/43) but predate [PR 49](https://github.com/pnnl/NWQ-Sim/pull/49) also used $\theta$ where the current kernel uses $\theta/2$, so every parameter from their GPU runs is half the value that produces the same rotations now. This applies to standard UCCSD and ADAPT-VQE parameters, whether returned by the C++ or Python interface or saved in a parameter file or checkpoint (and likewise to amplitudes returned by `qflow_nwqsim` and to the T1/T2 tensors ExaChem wrote from them). To load such a file with `--init-params` or such a checkpoint with `--adapt-load`, add `--legacy-gpu-scale`, and the CLI doubles the values before its sign change. Double other values yourself before reusing them, and apply the sign change described above to the standard UCCSD and ADAPT-VQE values (QFlow amplitudes keep their signs). An old parameter file does not record the backend or build that produced it, so identify such runs from the job records. The CLI warns when it loads an unmarked file on a GPU backend without `--legacy-gpu-scale`, and it rejects the option for a marked file or a scalar.
-
-Supply optimizer bounds in the current amplitude convention. For the affected GPU runs, a legacy interval $[L,U]$ maps to $[-2U,-2L]$ for standard UCCSD and ADAPT-VQE because each amplitude $t$ becomes $-2t$. For example, to preserve an old interval of $[0,0.5]$, pass `--lbound -1 --ubound 0` with `--legacy-gpu-scale`. For QFlow each amplitude becomes $2t$, so use $[2L,2U]$. For legacy runs with the correct half-angle, use $[-U,-L]$ for standard UCCSD and ADAPT-VQE and keep $[L,U]$ for QFlow.
-
 ### Gradient Methods
 
 The module supports multiple gradient estimation methods for optimization:
 
 **Numerical gradients (default for derivative-based optimizers):**
 
-- With `--grad-step h` (default `1e-5`), standard VQE evaluates each parameter at `x+h`. The ADAPT inner optimizer evaluates it at `x-h`, which corresponds to a forward step in the legacy excitation amplitude `t = -x`.
+- With `--grad-step h` (default `1e-5`), standard VQE evaluates each parameter at `x+h`. The ADAPT inner optimizer evaluates it at `x-h`.
 - Requires N+1 function evaluations per gradient
 - More accurate for smooth functions
 
@@ -475,7 +460,7 @@ Creates `hamiltonian.txt-adapt_params.txt` with full ADAPT state including:
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --adapt --adapt-load hamiltonian.txt-adapt_params.txt
 ```
 
-The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration. New checkpoints put `# NWQ-Sim Pauli rotation convention: current` directly after each `# Iteration` line. An older checkpoint can acquire a current-convention iteration when you resume with `--adapt-save`. For an unmarked checkpoint written with the corrected rotation, insert the comment directly after every `# Iteration` line before loading it. In a mixed checkpoint, leave iterations written with the legacy rotation unmarked.
+The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration.
 
 A complete iteration includes its energy, declared parameter count, operator indices and one value per parameter. Each line ends with a newline, including the last parameter. If a write stops partway through the final iteration, the loader reports the last complete iteration and resumes from it. A file with no complete iteration or with a malformed earlier iteration gives an error. Loading alone leaves the file intact. When `--adapt-save` writes the next iteration to that same file, it first removes the incomplete suffix.
 

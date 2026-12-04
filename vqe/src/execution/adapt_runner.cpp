@@ -31,7 +31,6 @@
 #endif
 #include "hamiltonian_parser.hpp"
 #include "jw_transform.hpp"
-#include "../parameter_file.hpp"
 #include <sys/resource.h>
 
 namespace vqe
@@ -256,7 +255,6 @@ struct MpiGuard
       out << std::setprecision(std::numeric_limits<double>::max_digits10);
       out << std::endl;
       out << "# Iteration " << iteration << std::endl;
-      out << parameter_file::marker << " " << parameter_file::current << std::endl;
       out << "# Energy: " << energy << std::endl;
       out << "# Number of parameters: " << parameters.size() << std::endl;
       out << "# Operator indices: ";
@@ -281,7 +279,6 @@ struct MpiGuard
     struct adapt_state
     {
       std::uintmax_t complete_bytes = 0;
-      bool current_convention = false;
       std::string pool_name;
       std::size_t symmetry_level = 0;
       std::size_t iteration = 0;
@@ -314,7 +311,7 @@ struct MpiGuard
       if (!file) throw std::runtime_error("Could not open ADAPT checkpoint: " + filename);
       std::string pool;
       std::optional<std::size_t> symmetry, declared_count;
-      bool header_current = false, has_energy = false, has_indices = false;
+      bool has_energy = false, has_indices = false;
       std::optional<adapt_state> pending, completed;
       std::uintmax_t last_complete_end = 0, line_end = 0;
       auto complete = [&]() {
@@ -344,13 +341,7 @@ struct MpiGuard
           if (pending) commit(line_end);
           continue;
         }
-        if (line.compare(0, parameter_file::marker.size(), parameter_file::marker) == 0 &&
-            parameter_file::take_current_marker(line))
-        {
-          if (pending) pending->current_convention = true;
-          else header_current = true;
-        }
-        else if (line.rfind("# Pool: ", 0) == 0 && !pending)
+        if (line.rfind("# Pool: ", 0) == 0 && !pending)
           pool = line.substr(8);
         else if (line.rfind("# Symmetry level: ", 0) == 0 && !pending)
           symmetry = checkpoint_number<std::size_t>(line.substr(18), "symmetry level");
@@ -361,7 +352,6 @@ struct MpiGuard
           pending.emplace();
           pending->pool_name = pool;
           pending->symmetry_level = *symmetry;
-          pending->current_convention = header_current;
           pending->iteration = checkpoint_number<std::size_t>(line.substr(12), "iteration number");
           if (pending->iteration == 0) throw std::runtime_error("ADAPT checkpoint iteration must be positive");
           declared_count.reset();
@@ -544,8 +534,6 @@ struct MpiGuard
           {
             const double x_original = x[i];
 
-            // The UCCSD pool uses x = -t for the legacy excitation amplitude t.
-            // Stepping t forward by h therefore evaluates E(x-h), and d/dx = -d/dt.
             circuit_ref.set_parameter(i, x_original - epsilon);
             ctx->backend->reset();
             ctx->backend->apply(circuit_ref);
@@ -614,8 +602,7 @@ struct MpiGuard
   adapt_result run_adapt_impl(const std::vector<pauli_term> &pauli_terms,
                               adapt_ansatz &ansatz,
                               const vqe_options &options,
-                              const std::string &hamiltonian_path,
-                              bool legacy_gpu_scale)
+                              const std::string &hamiltonian_path)
   {
     int world_rank = 0;
 #ifdef VQE_ENABLE_MPI
@@ -680,9 +667,6 @@ struct MpiGuard
                                 std::to_string(loaded_state.parameters.size()) +
                                 ", circuit has " + std::to_string(circ.parameters().size()));
       }
-      parameter_file::convert_loaded(circ, loaded_state.parameters, loaded_state.current_convention,
-                                     legacy_gpu_scale, options.use_gpu && world_rank == 0,
-                                     options.adapt_load_state_file);
       for (std::size_t i = 0; i < loaded_state.parameters.size(); ++i)
       {
         circ.set_parameter(i, loaded_state.parameters[i]);
@@ -1159,12 +1143,8 @@ struct MpiGuard
 
   adapt_result run_adapt_vqe(const std::string &hamiltonian_path,
                              std::size_t n_particles,
-                             const vqe_options &options,
-                             bool legacy_gpu_scale)
+                             const vqe_options &options)
   {
-    if (legacy_gpu_scale && options.adapt_load_state_file.empty())
-      throw std::invalid_argument("legacy_gpu_scale requires a checkpoint path in adapt_load_state_file");
-
     const auto data = read_hamiltonian_file(hamiltonian_path);
     if (data.num_qubits() % 2 != 0)
     {
@@ -1186,7 +1166,7 @@ struct MpiGuard
 #if defined(VQE_ENABLE_CUDA) || defined(VQE_ENABLE_HIP)
     if (options.use_gpu)
     {
-  return run_adapt_impl<backend::statevector_gpu>(pauli_terms, ansatz, options, hamiltonian_path, legacy_gpu_scale);
+  return run_adapt_impl<backend::statevector_gpu>(pauli_terms, ansatz, options, hamiltonian_path);
     }
 #else
     if (options.use_gpu)
@@ -1195,7 +1175,7 @@ struct MpiGuard
     }
 #endif
 
-  return run_adapt_impl<backend::statevector_cpu>(pauli_terms, ansatz, options, hamiltonian_path, legacy_gpu_scale);
+  return run_adapt_impl<backend::statevector_cpu>(pauli_terms, ansatz, options, hamiltonian_path);
   }
 
 } // namespace vqe
