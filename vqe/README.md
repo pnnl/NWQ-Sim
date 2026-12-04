@@ -94,7 +94,7 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  --adapt               Enable ADAPT-VQE instead of standard VQE."
 "  -ag, --adapt-gradtol  Stop ADAPT when the norm of the gradient vector over the operator pool is below this (default 1e-3)."
 "  --adapt-grad-step     Central-difference step for ADAPT operator gradients (default 1e-4)."
-"  -af, --adapt-fvaltol  Energy change tolerance (default disabled)."
+"  -af, --adapt-fvaltol  Absolute energy change tolerance after an amplitude update (default disabled)."
 "  -am, --adapt-maxeval  Maximum ADAPT iterations (default 50)."
 "  -ak, --adapt-batch-k  Maximum operators appended per ADAPT iteration (default 1)."
 "  -at, --adapt-tau      Gradient threshold fraction for batched selection (default 1.0)."
@@ -538,13 +538,13 @@ On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with schedu
 **Tolerances:**
 
 - Gradient tolerance (ADAPT): 1e-3. In each iteration ADAPT computes the energy gradient of every pool operator, including those already in the ansatz, and stops when the L2 norm of this gradient vector is below the tolerance. Otherwise it appends the operator with the largest absolute gradient, which may already be in the ansatz, and reoptimizes all amplitudes. These are the rules of Grimsley et al., [Nat. Commun. 10, 3007 (2019)](https://doi.org/10.1038/s41467-019-10988-2).
-- Energy tolerance (ADAPT): Disabled by default. When enabled, ADAPT stops when energy change between iterations drops below this threshold. An iteration that leaves the amplitudes unchanged has no energy change by construction and does not satisfy this rule.
+- Energy tolerance (ADAPT): Disabled by default. With `-af` enabled, ADAPT stops when an iteration changes the amplitudes and the absolute change in energy is below the tolerance.
 
 **Time Limits:** `--maxtime` limits the wall-clock time in seconds of the VQE optimization, or of each ADAPT inner optimization. In the CLI, a value less than or equal to 0 means no limit, which is the default. The Python fields `max_time` and `adapt_max_time` have no limit by default and accept only positive values.
 
-**ADAPT Inner Optimizer:** The inner optimizations of ADAPT-VQE use `LD_LBFGS` by default. The gradient-norm rule assumes that each inner optimization reaches a minimum. If one leaves the amplitudes where the previous iteration ended, with zero for the operators just appended, as `LN_COBYLA` can with a small `--maxeval` and many amplitudes, the state does not change and every later iteration would repeat it, so ADAPT stops and reports that it did not converge. This check applies only when the repetition is certain. The inner optimizer must be a local optimizer that draws no random numbers (`LD_LBFGS`, `LD_VAR1`, `LD_VAR2`, the `LD_TNEWTON` variants, `LD_MMA`, `LD_SLSQP`, `LN_COBYLA`, `LN_BOBYQA`, `LN_NEWUOA`, `LN_NEWUOA_BOUND`, `LN_NELDERMEAD`, `LN_SBPLX`), and SPSA must not supply its gradients, which happens only with `--spsa` and an `LD_` optimizer. The inner optimization must also have stopped for a reason other than `--maxtime`, and no `adapt_initial_parameters` may remain for a later iteration. Otherwise a later iteration can still lower the energy, so ADAPT continues.
+**ADAPT Inner Optimizer:** ADAPT uses `LD_LBFGS` by default. If an inner optimization leaves the amplitudes unchanged, ADAPT continues within the iteration limit set by `-am`. Even if the next iteration selects the same operator, it adds an independent amplitude that can allow a further decrease in energy.
 
-**Exit Status:** `nwq_vqe` exits with status 0 when its summary reports `Converged: yes` and with status 1 otherwise, for example when ADAPT-VQE stops at the `-am` iteration limit or because an inner optimization did not change the amplitudes.
+**Exit Status:** `nwq_vqe` exits with status 0 for `Converged: yes` and status 1 for `Converged: no`. ADAPT reports `Converged: no` when it reaches the iteration limit before meeting a convergence tolerance.
 
 ### VQE-specific vqe_options
 

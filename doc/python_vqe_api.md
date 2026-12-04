@@ -165,7 +165,8 @@ Setting `optimizer`, `algorithm_parameters`, `lower_bound`, `upper_bound` or one
 **ADAPT-specific fields (used when `mode="adapt"`):**
 - `adapt_max_iterations` - Maximum ADAPT iterations
 - `adapt_gradient_step` - Central-difference step for the operator gradients that select ADAPT operators
-- `adapt_gradient_tolerance`, `adapt_energy_tolerance` - ADAPT stops when the L2 norm of the gradient vector over the whole pool is below `adapt_gradient_tolerance` (default 1e-3) or the energy change between iterations is below `adapt_energy_tolerance` (disabled by default). An iteration that leaves the amplitudes unchanged does not satisfy the energy-change rule.
+- `adapt_gradient_tolerance` - Stop when the L2 norm of the gradient vector over the whole operator pool falls below this value (default 1e-3).
+- `adapt_energy_tolerance` - Stop when an iteration changes the amplitudes and the absolute change in energy is below this value. Disabled by default.
 - `adapt_batch_max_operators`, `adapt_batch_tau` - Append up to this many distinct operators per iteration (default 1), largest first, each with an absolute gradient of at least `adapt_batch_tau` times the largest one. The candidates are the whole pool, so an operator already in the ansatz can be appended again.
 - `adapt_optimizer`, `adapt_algorithm_parameters` - NLopt optimizer (default `"LD_LBFGS"`) and its parameters for the ADAPT inner optimizations
 - `adapt_max_evaluations`, `adapt_relative_tolerance`, `adapt_absolute_tolerance`, `adapt_stop_value`, `adapt_max_time` - Stopping controls of each ADAPT inner optimization
@@ -208,7 +209,7 @@ ADAPT-VQE results with circuit evolution.
 - `energy_evaluations` : `int` - Total number of energy evaluations. With MPI it includes the operator gradients of all ranks, and counts once the energies that every rank computes.
 - `selected_indices`, `selected_labels` - Pool indices and excitation labels of the operators in the ansatz, in the order they were appended. An operator can appear more than once.
 - `circuit_depth` : `int` - Number of selected operators
-- `converged` : `bool` - Whether ADAPT stopped on its gradient-norm or energy-change tolerance. False when it stopped at the iteration limit, or because an inner optimization left the amplitudes where the previous iteration ended, so that later iterations would have repeated it.
+- `converged` : `bool` - True when ADAPT meets its pool-gradient tolerance or its energy-change tolerance after an amplitude update. False when the iteration limit ends the run.
 - `success` : `bool` - Same as `converged`
 
 ---

@@ -143,7 +143,7 @@ namespace
               << "  --adapt               Enable ADAPT-VQE instead of standard VQE.\n"
               << "  -ag, --adapt-gradtol  Stop ADAPT when the norm of the gradient vector over the operator pool is below this (default 1e-3).\n"
               << "  --adapt-grad-step     Central-difference step for ADAPT operator gradients (default 1e-4).\n"
-              << "  -af, --adapt-fvaltol  Energy change tolerance (default disabled).\n"
+              << "  -af, --adapt-fvaltol  Absolute energy change tolerance after an amplitude update (default disabled).\n"
               << "  -am, --adapt-maxeval  Maximum ADAPT iterations (default 50).\n"
               << "  -ak, --adapt-batch-k  Maximum operators appended per ADAPT iteration (default 1).\n"
               << "  -at, --adapt-tau      Gradient threshold fraction for batched selection (default 1.0).\n"

@@ -58,36 +58,6 @@ struct MpiGuard
 
     constexpr double kCoeffCutoff = 1e-10;
 
-    // Whether the inner optimization of an ADAPT iteration is a function of its starting
-    // amplitudes. The listed NLopt local algorithms draw no random numbers (COBYLA uses a
-    // fixed-seed generator for its simplex). SPSA draws new perturbations, but only the LD_
-    // algorithms request gradients, so it matters only for them.
-    bool inner_optimization_is_deterministic(const vqe_options &options)
-    {
-      switch (options.adapt_optimizer)
-      {
-      case nlopt::LD_LBFGS:
-      case nlopt::LD_VAR1:
-      case nlopt::LD_VAR2:
-      case nlopt::LD_TNEWTON:
-      case nlopt::LD_TNEWTON_RESTART:
-      case nlopt::LD_TNEWTON_PRECOND:
-      case nlopt::LD_TNEWTON_PRECOND_RESTART:
-      case nlopt::LD_MMA:
-      case nlopt::LD_SLSQP:
-        return !options.use_spsa_gradient;
-      case nlopt::LN_COBYLA:
-      case nlopt::LN_BOBYQA:
-      case nlopt::LN_NEWUOA:
-      case nlopt::LN_NEWUOA_BOUND:
-      case nlopt::LN_NELDERMEAD:
-      case nlopt::LN_SBPLX:
-        return true;
-      default:
-        return false;
-      }
-    }
-
     struct parameter_summary
     {
       std::size_t count = 0;
@@ -970,28 +940,9 @@ struct MpiGuard
           circ.set_parameter(i, current_params[i]);
         }
       }
-      double min_value = 0.0;
       int num_evals = 0;
-      nlopt::result status = nlopt::FAILURE;
 #ifdef VQE_ENABLE_MPI
       std::string opt_error;
-      auto sync_opt_result = [&]()
-      {
-        propagate_root_error(opt_error);
-
-        int status_code = (world_rank == 0) ? static_cast<int>(status) : 0;
-        MPI_Bcast(&status_code, 1, MPI_INT, 0, MPI_COMM_WORLD);
-        status = static_cast<nlopt::result>(status_code);
-
-        MPI_Bcast(&num_evals, 1, MPI_INT, 0, MPI_COMM_WORLD);
-        MPI_Bcast(&min_value, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-        if (!current_params.empty())
-        {
-          const int param_count = static_cast<int>(current_params.size());
-          MPI_Bcast(current_params.data(), param_count, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-        }
-      };
-
       if (world_rank == 0)
 #endif
       {
@@ -1035,8 +986,8 @@ struct MpiGuard
 
           try
           {
-            status = opt.optimize(current_params, min_value);
-            num_evals = opt.get_numevals(); //MZ: number of optimization iterations is the iterative info to return
+            double min_value = 0.0;
+            opt.optimize(current_params, min_value);
           }
           catch (const nlopt::roundoff_limited &ex)
           {
@@ -1045,8 +996,6 @@ struct MpiGuard
             {
               std::cout << "[adapt][warning] NLopt roundoff limited: " << ex.what() << std::endl;
             }
-            num_evals = opt.get_numevals();
-            status = nlopt::ROUNDOFF_LIMITED;
           }
           catch (const nlopt::forced_stop &ex)
           {
@@ -1072,9 +1021,8 @@ struct MpiGuard
             {
               std::cout << "[adapt][warning] NLopt failure: " << ex.what() << std::endl;
             }
-            num_evals = opt.get_numevals();
-            status = nlopt::FAILURE;
           }
+          num_evals = opt.get_numevals();
         }
         catch (const std::exception &ex)
         {
@@ -1089,7 +1037,13 @@ struct MpiGuard
       }
 
 #ifdef VQE_ENABLE_MPI
-      sync_opt_result();
+      propagate_root_error(opt_error);
+      MPI_Bcast(&num_evals, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      if (!current_params.empty())
+      {
+        const int param_count = static_cast<int>(current_params.size());
+        MPI_Bcast(current_params.data(), param_count, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+      }
 #endif
 
       for (std::size_t i = 0; i < current_params.size(); ++i)
@@ -1150,29 +1104,8 @@ struct MpiGuard
       }
       result.iterations = iter + 1;
 
-      // When the optimized amplitudes equal the carried ones, this iteration ends in the state
-      // the previous one ended in. Every later iteration would then select the same operators
-      // and stop at the same point, provided that nothing outside that state changes it: the
-      // inner optimization is deterministic, it did not stop on its time limit, and no
-      // adapt_initial_parameters remain for a later iteration with more amplitudes.
-      const bool amplitudes_unchanged = current_params == carried_params;
-      if (amplitudes_unchanged && inner_optimization_is_deterministic(options) &&
-          status != nlopt::MAXTIME_REACHED &&
-          options.adapt_initial_parameters.size() <= current_params.size())
-      {
-        if (world_rank == 0)
-        {
-          std::cerr << "[adapt] The inner optimizer left the amplitudes of iteration "
-                    << iter + 1 << " where the previous iteration ended, so later iterations would repeat it. ADAPT stops without "
-                    << "convergence. Raise the evaluation limit (--maxeval, adapt_max_evaluations) "
-                    << "or use a gradient-based optimizer such as LD_LBFGS." << std::endl;
-        }
-        break;
-      }
-
-      // An iteration that left the amplitudes unchanged has a zero energy change by
-      // construction, which says nothing about convergence.
-      if (options.adapt_energy_tolerance > 0.0 && !amplitudes_unchanged &&
+      // Unchanged amplitudes give zero energy change even when the pool gradient is large.
+      if (options.adapt_energy_tolerance > 0.0 && current_params != carried_params &&
           std::abs(previous_energy - optimized_energy) < options.adapt_energy_tolerance)
       {
         if (options.verbose)

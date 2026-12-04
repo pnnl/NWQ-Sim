@@ -584,7 +584,7 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("adapt_energy_tolerance must be non-negative");
           }
           opts.adapt_energy_tolerance = tol;
-        }, "Energy tolerance for ADAPT convergence")
+        }, "Stop ADAPT when the amplitudes change and the absolute energy change is below this value (disabled by default).")
       .def_property("adapt_log_memory", [](const vqe::vqe_options &opts)
                     { return opts.adapt_log_memory; }, [](vqe::vqe_options &opts, bool enabled)
                     { opts.adapt_log_memory = enabled; }, "Print the peak resident memory (RSS) of the process at the start of each ADAPT iteration, counting iterations from 0")
@@ -702,7 +702,7 @@ PYBIND11_MODULE(_core, m)
       .def_property_readonly("energy_evaluations", [](const vqe::adapt_result &result)
                              { return result.energy_evaluations; }, "Total number of energy evaluations. With MPI it includes the operator gradients of all ranks, and counts once the energies that every rank computes.")
       .def_property_readonly("converged", [](const vqe::adapt_result &result)
-                             { return result.converged; }, "Whether ADAPT stopped because the norm of the pool gradient vector fell below the gradient tolerance or the energy change fell below the energy tolerance. False when the iteration limit ended the run, or when an inner optimization left the amplitudes where the previous iteration ended, so that later iterations would have repeated it.")
+                             { return result.converged; }, "True when ADAPT meets its pool-gradient tolerance or its energy-change tolerance after an amplitude update. False when the iteration limit ends the run.")
       .def_property_readonly("success", [](const vqe::adapt_result &result)
                              { return result.converged; }, "Alias for converged")
       .def_property_readonly("circuit_depth", [](const vqe::adapt_result &result)
