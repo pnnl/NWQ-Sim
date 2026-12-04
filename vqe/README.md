@@ -443,7 +443,7 @@ After a successful optimizer run, the CLI writes the final parameters to `hamilt
 
 ### Gradient Methods
 
-Only gradient-based NLopt optimizers, whose codes begin with `LD_` or `GD_` (for example `-o LD_LBFGS`), use a gradient. With the default `LN_COBYLA` or another derivative-free optimizer, `--grad-step`, `--forward-diff` and `--spsa` have no effect. `--maxeval` counts optimizer objective calls. A call that requests the gradient costs 2N+1 energy evaluations with central differences, and some optimizers, such as `LD_SLSQP`, also make calls that request only the energy. `LD_LBFGS` requests the gradient in every call and checks the limit only between line searches, so a run can make more calls than `--maxeval`, up to the end of the line search in progress.
+Only gradient-based NLopt optimizers, whose codes begin with `LD_` or `GD_` (for example `-o LD_LBFGS`), use a gradient. With `LN_COBYLA`, the VQE default, or another derivative-free optimizer, `--grad-step`, `--forward-diff` and `--spsa` have no effect. `--maxeval` counts optimizer objective calls. A call that requests the gradient costs 2N+1 energy evaluations with central differences, and some optimizers, such as `LD_SLSQP`, also make calls that request only the energy. `LD_LBFGS` requests the gradient in every call and checks the limit only between line searches, so a run can make more calls than `--maxeval`, up to the end of the line search in progress.
 
 **Numerical gradients (default for gradient-based optimizers):**
 
@@ -522,7 +522,7 @@ Operator gradient computation in ADAPT-VQE can be parallelized using MPI:
 mpirun -np 8 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 -b NVGPU --adapt --adapt-maxeval 50
 ```
 
-Each MPI rank evaluates the gradients of a subset of operators, which reduces the wall-clock time for large operator pools. Rank 0 runs the inner optimization of each iteration and prints the results, and the reported number of energy evaluations includes only the operator gradients that rank 0 evaluated. Standard VQE does not use MPI, so run it as a single process.
+Each MPI rank evaluates the gradients of a subset of operators, which reduces the wall-clock time for large operator pools. Rank 0 runs the inner optimization of each iteration and prints the results. The reported number of energy evaluations counts the work of all ranks. Standard VQE does not use MPI, so run it as a single process.
 On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with scheduler-specific GPU binding).
 
 ## Configuration Reference
@@ -542,7 +542,7 @@ On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with schedu
 
 **Time Limits:** `--maxtime` limits the wall-clock time in seconds of the VQE optimization, or of each ADAPT inner optimization. In the CLI, a value less than or equal to 0 means no limit, which is the default. The Python fields `max_time` and `adapt_max_time` have no limit by default and accept only positive values.
 
-**ADAPT Inner Optimizer:** The inner optimizations of ADAPT-VQE use `LD_LBFGS` by default. The gradient-norm rule assumes that each inner optimization reaches a minimum. If one returns its starting amplitudes, as `LN_COBYLA` can with a small `--maxeval` and many amplitudes, the state does not change and every later iteration would repeat it, so ADAPT stops and reports that it did not converge.
+**ADAPT Inner Optimizer:** The inner optimizations of ADAPT-VQE use `LD_LBFGS` by default. The gradient-norm rule assumes that each inner optimization reaches a minimum. If one leaves the amplitudes where the previous iteration ended, with zero for the operators just appended, as `LN_COBYLA` can with a small `--maxeval` and many amplitudes, the state does not change and every later iteration would repeat it, so ADAPT stops and reports that it did not converge.
 
 **Exit Status:** `nwq_vqe` exits with status 0 when its summary reports `Converged: yes` and with status 1 otherwise, for example when ADAPT-VQE stops at the `-am` iteration limit or because an inner optimization did not change the amplitudes.
 

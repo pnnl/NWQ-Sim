@@ -757,6 +757,7 @@ struct MpiGuard
                 << " ||θ||₂=" << format_double(stats.l2_norm, 6) << std::endl;
       std::cout << "Running ADAPT-VQE..." << std::endl;
       std::cout << " Iter   Objective Value     # Evals  Grad Norm    Time   |  #1q Gates  #2q Gates  |  Selected Operator(s)\n" << std::endl;
+      std::cout << " (Objective Value: after the inner optimization. Grad Norm: pool gradient norm at the start of the iteration, which selected its operators.)\n" << std::endl;
       std::cout << "-----------------------------------------------------------------------------------------------------------------------\n" << std::endl;
     }
 
@@ -764,8 +765,12 @@ struct MpiGuard
     const auto pool_size = pool_components.size();
     const auto &pool_excitations = ansatz.pool_excitations();
 
-    std::size_t total_energy_evals = 0; // MZ: I think what supposed to be printed is mistaken during the code re-organization
+    // Energy evaluations, each counted once: the reference energy above and the work of rank 0
+    // here. Operator gradients are split across MPI ranks, so they are counted per rank in
+    // gradient_energy_evals and summed over the ranks at the end.
+    std::size_t total_energy_evals = 1; // MZ: I think what supposed to be printed is mistaken during the code re-organization
                                            // It was the number of optimizaton in each ADAPT round, not how many circuit evaluations
+    std::size_t gradient_energy_evals = 0;
     bool converged = false;
     double previous_energy = (start_iteration > 0) ? result.energy : reference_energy;
 
@@ -805,7 +810,7 @@ struct MpiGuard
                               options.adapt_gradient_step * component.parameter_scale);
         }
         const double energy_plus = compute_energy(scratch_plus, pauli_terms);
-        ++total_energy_evals;
+        ++gradient_energy_evals;
 
 
         scratch_minus.copy_state_from(backend);
@@ -815,7 +820,7 @@ struct MpiGuard
                               -1.0 * options.adapt_gradient_step * component.parameter_scale);
         }
         const double energy_minus = compute_energy(scratch_minus, pauli_terms);
-        ++total_energy_evals;
+        ++gradient_energy_evals;
 
         const double gradient = (energy_plus - energy_minus) / (2.0 * options.adapt_gradient_step);
         const double magnitude = std::abs(gradient);
@@ -924,6 +929,9 @@ struct MpiGuard
 
       auto &circ = ansatz.mutable_circuit();
       auto current_params = circ.parameters();
+      // Amplitudes carried over from the previous iteration, zero for the operators just
+      // appended. They prepare the same state as the previous iteration did.
+      const std::vector<double> carried_params = current_params;
       if (options.adapt_initial_parameters.size() == current_params.size())
       {
         current_params = options.adapt_initial_parameters;
@@ -932,7 +940,6 @@ struct MpiGuard
           circ.set_parameter(i, current_params[i]);
         }
       }
-      const std::vector<double> start_params = current_params;
       double min_value = 0.0;
       int num_evals = 0;
       nlopt::result status = nlopt::FAILURE;
@@ -1113,14 +1120,15 @@ struct MpiGuard
       }
       result.iterations = iter + 1;
 
-      // An inner optimization that returns its starting point leaves the state unchanged, so
-      // every later iteration would select the same operators and stop at the same point.
-      if (current_params == start_params)
+      // When the optimized amplitudes equal the carried ones, this iteration ends in the state
+      // the previous one ended in, so every later iteration would select the same operators
+      // and stop at the same point.
+      if (current_params == carried_params)
       {
         if (world_rank == 0)
         {
-          std::cerr << "[adapt] The inner optimizer returned its starting parameters in iteration "
-                    << iter + 1 << ", so later iterations would repeat it. ADAPT stops without "
+          std::cerr << "[adapt] The inner optimizer left the amplitudes of iteration "
+                    << iter + 1 << " where the previous iteration ended, so later iterations would repeat it. ADAPT stops without "
                     << "convergence. Raise the evaluation limit (--maxeval, adapt_max_evaluations) "
                     << "or use a gradient-based optimizer such as LD_LBFGS." << std::endl;
         }
@@ -1167,9 +1175,14 @@ struct MpiGuard
       result.selected_labels.push_back(pool_excitations[idx].label);
     }
 #ifdef VQE_ENABLE_MPI
-    MPI_Barrier(MPI_COMM_WORLD);
+    // Rank 0 ran the inner optimizations, so its count holds them. Every rank reports the total.
+    unsigned long long counts[2] = {total_energy_evals, gradient_energy_evals};
+    MPI_Bcast(&counts[0], 1, MPI_UNSIGNED_LONG_LONG, 0, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &counts[1], 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
+    total_energy_evals = counts[0];
+    gradient_energy_evals = counts[1];
 #endif
-    result.energy_evaluations = total_energy_evals;
+    result.energy_evaluations = total_energy_evals + gradient_energy_evals;
     return result;
   }
 

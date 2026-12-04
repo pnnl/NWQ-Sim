@@ -208,7 +208,7 @@ ADAPT-VQE results with circuit evolution.
 - `energy_evaluations` : `int` - Total number of energy evaluations
 - `selected_indices`, `selected_labels` - Pool indices and excitation labels of the operators in the ansatz, in the order they were appended. An operator can appear more than once.
 - `circuit_depth` : `int` - Number of selected operators
-- `converged` : `bool` - Whether ADAPT stopped on its gradient-norm or energy-change tolerance. False when it stopped at the iteration limit, or because an inner optimization returned its starting amplitudes and later iterations would have repeated it.
+- `converged` : `bool` - Whether ADAPT stopped on its gradient-norm or energy-change tolerance. False when it stopped at the iteration limit, or because an inner optimization left the amplitudes where the previous iteration ended, so that later iterations would have repeated it.
 - `success` : `bool` - Same as `converged`
 
 ---
