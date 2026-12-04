@@ -126,19 +126,20 @@ UCCSD ansatz for VQE calculations.
 
 **Parameters:**
 - `system` : `System` - Molecular system specification
-- `trotter_steps` : `int`, optional - Number of Trotter steps n (default: 1). Each step applies every excitation with amplitude $t/n$, so each excitation keeps one parameter, its amplitude $t$, for any n.
+- `trotter_steps` : `int`, optional - Number of Trotter steps n (default: 1). Each step applies every excitation with amplitude $t/n$, so the parameters are the amplitudes $t$ and their number does not depend on n.
 - `symmetry_level` : `int`, optional - Symmetry level (default: 3)
 
-**Methods:**
+**Methods and properties:**
 - `build()` - Build the UCCSD circuit
-- `get_circuit()` - Get the quantum circuit
-- `get_parameter_count()` - Get number of variational parameters
+- `num_parameters` - Number of variational parameters, one per independent amplitude (excitations related by symmetry share one)
+- `num_qubits` - Number of qubits
+- `parameters`, `set_parameters(values)` - Read or set the parameter values
 
 **Example:**
 ```python
 ansatz = nwqsim_vqe.UCCSD(system, trotter_steps=1)
 ansatz.build()
-print(f"Parameters: {ansatz.get_parameter_count()}")
+print(f"Parameters: {ansatz.num_parameters}")
 ```
 
 ### `Options()`
@@ -169,7 +170,7 @@ Unified configuration for both VQE and ADAPT-VQE workflows.
 options = nwqsim_vqe.Options()
 options.mode = "adapt"
 options.use_gpu = True
-options.adapt_optimizer = "L-BFGS-B"
+options.adapt_optimizer = "LD_LBFGS"
 options.adapt_max_iterations = 25
 options.adapt_gradient_tolerance = 1e-4
 ```
@@ -383,7 +384,7 @@ ansatz.build()
 
 # 4) Configure optimization
 options = nwqsim_vqe.Options()
-options.optimizer = "L-BFGS-B"
+options.optimizer = "LD_LBFGS"
 options.max_evaluations = 1000
 options.use_gpu = True
 

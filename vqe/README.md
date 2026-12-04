@@ -172,11 +172,11 @@ ansatz.build()
 
 # 4) Configure optimization with custom initial parameters
 options = vqe.Options()
-options.optimizer = "L-BFGS-B"
+options.optimizer = "LD_LBFGS"
 options.max_evaluations = 1000
 options.use_gpu = True
 options.relative_tolerance = 1e-8
-options.initial_parameters = [0.1, -0.2, 0.05]  # Custom starting parameters (must match ansatz.parameter_count)
+options.initial_parameters = [0.1, -0.2]  # One value per independent amplitude (ansatz.num_parameters, 2 here)
 
 # 5) Run VQE
 result = vqe.run(ansatz, pauli_terms, options)
@@ -251,7 +251,7 @@ except ValueError as e:
     print(f"Validation error: {e}")
 
 # Configuration display
-print(options)  # Options(optimizer='L-BFGS-B', max_eval=1000, gpu=False)
+print(options)  # Options(mode='vqe', optimizer='COBYLA (Constrained Optimization BY Linear Approximations) (local, no-derivative)', max_eval=100, gpu=False)
 ```
 
 ### ADAPT-VQE Configuration
@@ -274,7 +274,7 @@ adapt_options.adapt_gradient_tolerance = 1e-4
 adapt_options.adapt_energy_tolerance = 1e-8
 
 # Configure inner VQE optimization for each ADAPT step
-adapt_options.adapt_optimizer = "L-BFGS-B"
+adapt_options.adapt_optimizer = "LD_LBFGS"
 adapt_options.adapt_max_evaluations = 500
 adapt_options.adapt_max_time = 600.0    # Time limit per ADAPT iteration in seconds
 adapt_options.use_gpu = True
@@ -387,7 +387,7 @@ opts.initial_parameters = {0.1, 0.2, 0.3, ...};  // Must match parameter count f
 auto [energy, converged, parameters] = qflow_nwqsim(ham_ops, n_electrons, "NVGPU", opts);
 ```
 
-Each entry of the returned `parameters` pairs the spin-orbital indices of one excitation with its amplitude $t$. The indices are `[i, a]` for $T = a_a^\dagger a_i$ and `[i, j, a, b]` for $T = a_a^\dagger a_b^\dagger a_j a_i$. With `trotter_steps` set to n, each of the n Trotter steps applies $\exp((t/n)(T - T^\dagger))$, which for one step is the $\exp(t(T - T^\dagger))$ described in [Default Orbital Ordering in the Output](#default-orbital-ordering-in-the-output).
+Each entry of the returned `parameters` pairs the spin-orbital indices of one excitation with its amplitude $t$. The indices are `[i, a]` for $T = a_a^\dagger a_i$ and `[i, j, a, b]` for $T = a_a^\dagger a_b^\dagger a_j a_i$. With `trotter_steps` set to n, each of the n Trotter steps applies $\exp((t/n)(T - T^\dagger))$, which for one step is the $\exp(t(T - T^\dagger))$ described in [Default Orbital Ordering in the Output](#default-orbital-ordering-in-the-output). Each step applies the excitations in the order the ansatz generates them, which is also the order of the returned `parameters` (singles, then doubles), and the next step repeats that sequence. When the generators do not commute, this order changes the result.
 
 ## Advanced CLI Features
 

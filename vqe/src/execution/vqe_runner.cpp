@@ -302,17 +302,19 @@ namespace vqe
         throw std::runtime_error("UCCSDmin ansatz has zero parameters for this system");
       }
 
+      // Check the input before the backend allocates its 2^n-amplitude state.
+      if (!options.initial_parameters.empty() && options.initial_parameters.size() != param_count)
+      {
+        throw std::invalid_argument("initial_parameters has " + std::to_string(options.initial_parameters.size()) +
+                                    " values, but the ansatz has " + std::to_string(param_count) +
+                                    " independent amplitudes (excitations related by symmetry share one, for any number of Trotter steps)");
+      }
+
       Backend backend(ansatz.get_circuit().num_qubits());
 
       std::vector<double> parameters(param_count, 0.0);
       if (!options.initial_parameters.empty())
       {
-        if (options.initial_parameters.size() != param_count)
-        {
-          throw std::invalid_argument("initial_parameters has " + std::to_string(options.initial_parameters.size()) +
-                                      " values, but the ansatz has " + std::to_string(param_count) +
-                                      " parameters (one amplitude per excitation, for any number of Trotter steps)");
-        }
         parameters = options.initial_parameters;
         if (options.verbose)
         {

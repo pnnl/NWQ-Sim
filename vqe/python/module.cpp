@@ -499,7 +499,7 @@ PYBIND11_MODULE(_core, m)
         }, "Algorithm-specific NLopt parameters")
       .def_property("initial_parameters", [](const vqe::vqe_options &opts)
                     { return opts.initial_parameters; }, [](vqe::vqe_options &opts, const std::vector<double> &values)
-                    { opts.initial_parameters = values; }, "Initial amplitudes for VQE, one per excitation. Empty starts from zeros. Any other length must equal the ansatz parameter count, or the run raises RuntimeError.")
+                    { opts.initial_parameters = values; }, "Initial amplitudes for VQE, one per independent amplitude (UCCSD.num_parameters, excitations related by symmetry share one). Empty starts from zeros. Any other length raises RuntimeError.")
       .def_property("iteration_improvement_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.iteration_improvement_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
