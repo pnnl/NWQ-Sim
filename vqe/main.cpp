@@ -789,8 +789,7 @@ namespace
   }
 
   void print_parameter_summary(const vqe::uccsd_ansatz &ansatz,
-                               const vqe::vqe_result &result,
-                               std::size_t trotter_steps)
+                               const vqe::vqe_result &result)
   {
     const auto &map = ansatz.excitation_parameter_map();
     auto labels = ordered_parameter_labels(ansatz);
@@ -806,27 +805,14 @@ namespace
     }
     std::cout << "Final parameters:" << std::endl;
     std::cout << std::setprecision(16);
-    for (std::size_t step = 0; step < std::max<std::size_t>(trotter_steps, 1); ++step)
+    for (const auto &label : labels)
     {
-      if (trotter_steps > 1)
+      const auto it = map.find(label);
+      if (it == map.end() || it->second >= result.parameters.size())
       {
-        std::cout << "  [Trotter step " << (step + 1) << "]" << std::endl;
+        continue;
       }
-      for (const auto &label : labels)
-      {
-        const auto it = map.find(label);
-        if (it == map.end())
-        {
-          continue;
-        }
-        const std::size_t base_index = it->second;
-        const std::size_t parameter_index = base_index + step * per_step;
-        if (parameter_index >= result.parameters.size())
-        {
-          continue;
-        }
-        std::cout << "    " << label << " :: " << result.parameters[parameter_index] << std::endl;
-      }
+      std::cout << "    " << label << " :: " << result.parameters[it->second] << std::endl;
     }
     std::cout << std::setprecision(6);
   }
@@ -969,7 +955,7 @@ namespace
     std::cout << "Circuit stats          : " << stats.total << " gates (" << stats.single_qubit << " 1q, "
               << stats.two_qubit << " 2q, " << stats.pauli_rotations << " Pauli rotations)" << std::endl;
 
-    print_parameter_summary(ansatz, result, opts.trotter_steps);
+    print_parameter_summary(ansatz, result);
 
     if (opts.verbose)
     {

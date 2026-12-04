@@ -126,7 +126,7 @@ UCCSD ansatz for VQE calculations.
 
 **Parameters:**
 - `system` : `System` - Molecular system specification
-- `trotter_steps` : `int`, optional - Number of Trotter steps (default: 1)
+- `trotter_steps` : `int`, optional - Number of Trotter steps n (default: 1). Each step applies every excitation with amplitude $t/n$, so each excitation keeps one parameter, its amplitude $t$, for any n.
 - `symmetry_level` : `int`, optional - Symmetry level (default: 3)
 
 **Methods:**

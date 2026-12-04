@@ -426,7 +426,7 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("trotter_steps must be positive");
           }
           opts.trotter_steps = steps;
-        }, "Number of Trotter steps for UCCSD")
+        }, "Number of Trotter steps n for UCCSD. Each step applies every excitation with amplitude t/n, so the parameter count does not depend on n.")
       .def_property("symmetry_level", [](const vqe::vqe_options &opts)
                     { return opts.symmetry_level; }, [](vqe::vqe_options &opts, std::size_t level)
                     { opts.symmetry_level = level; }, "Symmetry reduction level")
