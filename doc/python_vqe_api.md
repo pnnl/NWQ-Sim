@@ -152,9 +152,9 @@ Unified configuration for both VQE and ADAPT-VQE workflows.
 - `mode` : `str` - Solver mode (`"vqe"` or `"adapt"`)
 - `use_gpu` : `bool` - Run on the GPU. This needs a CUDA or HIP build, and on other builds the run raises `RuntimeError`. `check_gpu_support()` tells which build is installed.
 - `use_xacc_indexing` : `bool` - XACC/Qiskit spin-orbital ordering (default: True) for `run_from_file` and `adapt`
-- `random_seed` : `Optional[int]` - Seed for the random perturbations of SPSA gradients in the C++ library and the command line. Python runs use no random numbers.
+- `random_seed` : `Optional[int]` - Seed for the random perturbations of SPSA gradients in the C++ library and the command line. It does not seed NLopt, whose stochastic algorithms, such as `GN_CRS2_LM`, take their seed from the clock.
 - `optimizer` : `str` - NLopt algorithm code (e.g., `"LN_COBYLA"`), as listed by `list_optimizers()`
-- `max_evaluations`, `relative_tolerance`, `absolute_tolerance`, `stop_value`, `max_time` - Stopping controls. `max_evaluations` limits optimizer objective calls, and a gradient-based optimizer computes the energy and its gradient in each call. `LD_LBFGS` checks this limit only between line searches, so it can make more calls, up to the end of the line search in progress. `max_time` is in seconds, has no limit by default and accepts only positive values.
+- `max_evaluations`, `relative_tolerance`, `absolute_tolerance`, `stop_value`, `max_time` - Stopping controls. `max_evaluations` limits optimizer objective calls. A call that requests the gradient costs 2N+1 energy evaluations with central differences. `LD_LBFGS` requests the gradient in every call and checks this limit only between line searches, so it can make more calls, up to the end of the line search in progress. `max_time` is in seconds, has no limit by default and accepts only positive values.
 - `gradient_step`, `central_difference` - Finite-difference gradients with step h, from x+h and x-h by default, or from x+h alone when `central_difference` is `False`. Only gradient-based optimizers, whose codes begin with `LD_` or `GD_`, use a gradient.
 - `initial_parameters` - Starting amplitudes, one per independent amplitude, or empty to start from zero
 - `lower_bound`, `upper_bound` - Global parameter bounds

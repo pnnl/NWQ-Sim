@@ -122,7 +122,7 @@ namespace
               << "  --ducc                Enable DUCC indexing scheme.\n"
               << "  --sym, --symm         UCCSD symmetry level. 1 pairs singles and same-spin doubles with their spin-flipped copies, 2 and 3 (identical) also mixed-spin doubles, 0 none. Default to 3.\n"
               << "  -b, --backend         Simulation backend (CPU, NVGPU, AMDGPU). MPI parallelism is controlled by mpirun/srun. Default to CPU.\n"
-              << "  --seed                Random seed for reproducibility.\n"
+              << "  --seed                Seed for the random perturbations of SPSA gradients. It does not seed NLopt's stochastic algorithms.\n"
               << "OPTIONAL (Global Minimizer)\n"
               << "  -v, --verbose         Print additional progress information.\n"
               << "  -o, --optimizer       NLopt optimizer (e.g. LN_COBYLA, LN_BOBYQA, LN_NEWUOA, LD_LBFGS).\n"

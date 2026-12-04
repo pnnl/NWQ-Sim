@@ -73,7 +73,7 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  --ducc                Enable DUCC indexing scheme."
 "  --sym, --symm         UCCSD symmetry level. 1 pairs singles and same-spin doubles with their spin-flipped copies, 2 and 3 (identical) also mixed-spin doubles, 0 none. Default to 3."
 "  -b, --backend         Simulation backend (CPU, NVGPU, AMDGPU). MPI parallelism is controlled by mpirun/srun. Default to CPU."
-"  --seed                Random seed for reproducibility."
+"  --seed                Seed for the random perturbations of SPSA gradients. It does not seed NLopt's stochastic algorithms."
 "OPTIONAL (Global Minimizer)"
 "  -v, --verbose         Print additional progress information."
 "  -o, --optimizer       NLopt optimizer (e.g. LN_COBYLA, LN_BOBYQA, LN_NEWUOA, LD_LBFGS)."
@@ -443,7 +443,7 @@ After a successful optimizer run, the CLI writes the final parameters to `hamilt
 
 ### Gradient Methods
 
-Only gradient-based NLopt optimizers, whose codes begin with `LD_` or `GD_` (for example `-o LD_LBFGS`), use a gradient. With the default `LN_COBYLA` or another derivative-free optimizer, `--grad-step`, `--forward-diff` and `--spsa` have no effect. Each objective call of a gradient-based optimizer computes the energy and its gradient, and `--maxeval` counts these calls. With central differences one call costs 2N+1 energy evaluations. `LD_LBFGS` checks the limit only between line searches, so a run can make more calls than `--maxeval`, up to the end of the line search in progress.
+Only gradient-based NLopt optimizers, whose codes begin with `LD_` or `GD_` (for example `-o LD_LBFGS`), use a gradient. With the default `LN_COBYLA` or another derivative-free optimizer, `--grad-step`, `--forward-diff` and `--spsa` have no effect. `--maxeval` counts optimizer objective calls. A call that requests the gradient costs 2N+1 energy evaluations with central differences, and some optimizers, such as `LD_SLSQP`, also make calls that request only the energy. `LD_LBFGS` requests the gradient in every call and checks the limit only between line searches, so a run can make more calls than `--maxeval`, up to the end of the line search in progress.
 
 **Numerical gradients (default for gradient-based optimizers):**
 

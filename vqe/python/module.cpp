@@ -418,7 +418,7 @@ PYBIND11_MODULE(_core, m)
                     { opts.use_xacc_indexing = value; }, "Use the XACC/Qiskit spin-orbital ordering (default True) in run_from_file and adapt. run() takes the ordering from the System of its ansatz.")
       .def_property("random_seed", [](const vqe::vqe_options &opts) -> std::optional<unsigned>
                     { return opts.random_seed; }, [](vqe::vqe_options &opts, std::optional<unsigned> seed)
-                    { opts.random_seed = seed; }, "Seed for the random perturbations of SPSA gradients, which only the C++ library and the CLI enable. Python runs use no random numbers.")
+                    { opts.random_seed = seed; }, "Seed for the random perturbations of SPSA gradients, which only the C++ library and the CLI enable. It does not seed NLopt, whose stochastic algorithms, such as GN_CRS2_LM, take their seed from the clock.")
       .def_property("trotter_steps", [](const vqe::vqe_options &opts)
                     { return opts.trotter_steps; }, [](vqe::vqe_options &opts, std::size_t steps)
                     {
@@ -448,7 +448,7 @@ PYBIND11_MODULE(_core, m)
                     {
           opts.max_evaluations = value;
           opts.adapt_max_evaluations = value;
-        }, "Maximum optimizer objective calls (default 100). A gradient-based optimizer computes the energy and its gradient in each call, which costs 2N+1 energy evaluations with central differences. LD_LBFGS checks the limit only between line searches, so it can make more calls, up to the end of the line search in progress. Also sets adapt_max_evaluations.")
+        }, "Maximum optimizer objective calls (default 100). A call that requests the gradient costs 2N+1 energy evaluations with central differences. LD_LBFGS requests the gradient in every call and checks the limit only between line searches, so it can make more calls, up to the end of the line search in progress. Also sets adapt_max_evaluations.")
       .def_property("relative_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.relative_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
