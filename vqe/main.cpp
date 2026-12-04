@@ -1019,7 +1019,7 @@ namespace
     }
 
     // Save optimized parameters to file if requested
-    if (config.save_params)
+    if (config.save_params && result.converged)
     {
       std::string param_file_path = config.hamiltonian_path + "-vqe_params.txt";
       std::ofstream param_file(param_file_path);

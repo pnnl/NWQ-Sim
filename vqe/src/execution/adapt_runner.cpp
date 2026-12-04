@@ -1162,6 +1162,9 @@ struct MpiGuard
                              const vqe_options &options,
                              bool legacy_gpu_scale)
   {
+    if (legacy_gpu_scale && options.adapt_load_state_file.empty())
+      throw std::invalid_argument("legacy_gpu_scale requires a checkpoint path in adapt_load_state_file");
+
     const auto data = read_hamiltonian_file(hamiltonian_path);
     if (data.num_qubits() % 2 != 0)
     {

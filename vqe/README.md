@@ -416,7 +416,7 @@ This repeats the value for all parameters in the ansatz.
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --maxeval 1000 --save-params
 ```
 
-Creates `hamiltonian.txt-vqe_params.txt` with the final optimized parameters.
+After a successful optimizer run, the CLI writes the final parameters to `hamiltonian.txt-vqe_params.txt`.
 
 #### Reading parameters from earlier releases
 
@@ -429,6 +429,8 @@ New `--save-params` files end the numeric row with the comment `# NWQ-Sim Pauli 
 `qflow_nwqsim` keeps the QFlow amplitude convention for initial parameters, optimizer bounds and labeled outputs. To use a standard UCCSD VQE input vector in the current Pauli convention with the same ansatz settings in QFlow, negate each excitation parameter. The four-argument QFlow interface takes its inputs in memory. ExaChem maps the labeled output to T1/T2 tensors using its orbital ordering and antisymmetry signs, and reads those tensors for cycle restarts.
 
 CUDA and HIP builds that include [PR 43](https://github.com/pnnl/NWQ-Sim/pull/43) but predate [PR 49](https://github.com/pnnl/NWQ-Sim/pull/49) also used $\theta$ where the current kernel uses $\theta/2$, so every parameter from their GPU runs is half the value that produces the same rotations now. This applies to standard UCCSD and ADAPT-VQE parameters, whether returned by the C++ or Python interface or saved in a parameter file or checkpoint (and likewise to amplitudes returned by `qflow_nwqsim` and to the T1/T2 tensors ExaChem wrote from them). To load such a file with `--init-params` or such a checkpoint with `--adapt-load`, add `--legacy-gpu-scale`, and the CLI doubles the values before its sign change. Double other values yourself before reusing them, and apply the sign change described above to the standard UCCSD and ADAPT-VQE values (QFlow amplitudes keep their signs). An old parameter file does not record the backend or build that produced it, so identify such runs from the job records. The CLI warns when it loads an unmarked file on a GPU backend without `--legacy-gpu-scale`, and it rejects the option for a marked file or a scalar.
+
+Supply optimizer bounds in the current amplitude convention. For the affected GPU runs, a legacy interval $[L,U]$ maps to $[-2U,-2L]$ for standard UCCSD and ADAPT-VQE because each amplitude $t$ becomes $-2t$. For example, to preserve an old interval of $[0,0.5]$, pass `--lbound -1 --ubound 0` with `--legacy-gpu-scale`. For QFlow each amplitude becomes $2t$, so use $[2L,2U]$. For legacy runs with the correct half-angle, use $[-U,-L]$ for standard UCCSD and ADAPT-VQE and keep $[L,U]$ for QFlow.
 
 ### Gradient Methods
 
