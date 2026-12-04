@@ -1014,6 +1014,26 @@ struct MpiGuard
           {
             throw std::runtime_error(std::string("NLopt forced stop: ") + ex.what());
           }
+          catch (const std::runtime_error &ex)
+          {
+            // NLopt returns NLOPT_FAILURE without a message when an algorithm stops outside its
+            // convergence tests. LD_LBFGS does so when its line search cannot lower the energy
+            // along the forward-difference gradient, whose O(gradient_step) error exceeds the
+            // true gradient near a minimum. The parameters then hold the last iterate that the
+            // line search accepted, and ADAPT continues from them. An exception from the
+            // objective arrives as NLOPT_FORCED_STOP, and setup errors carry a message; both
+            // still abort the run.
+            if (opt.last_optimize_result() != nlopt::FAILURE || opt.get_errmsg() != nullptr)
+            {
+              throw;
+            }
+            if (options.verbose)
+            {
+              std::cout << "[adapt][warning] NLopt failure: " << ex.what() << std::endl;
+            }
+            num_evals = opt.get_numevals();
+            status = nlopt::FAILURE;
+          }
         }
         catch (const std::exception &ex)
         {
