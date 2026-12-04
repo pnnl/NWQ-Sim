@@ -76,7 +76,7 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  --seed                Seed for the random perturbations of SPSA gradients. It does not seed NLopt's stochastic algorithms."
 "OPTIONAL (Global Minimizer)"
 "  -v, --verbose         Print additional progress information."
-"  -o, --optimizer       NLopt optimizer (e.g. LN_COBYLA, LN_BOBYQA, LN_NEWUOA, LD_LBFGS)."
+"  -o, --optimizer       NLopt optimizer for VQE and ADAPT inner optimizations (defaults LN_COBYLA for VQE, LD_LBFGS for ADAPT)."
 "  --opt-config          Path to JSON file with optimizer parameter overrides."
 "  -lb, --lbound         Optimizer lower bound (default -π)."
 "  -ub, --ubound         Optimizer upper bound (default π)."
@@ -92,7 +92,7 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt."
 "OPTIONAL (ADAPT-VQE)"
 "  --adapt               Enable ADAPT-VQE instead of standard VQE."
-"  -ag, --adapt-gradtol  Stop ADAPT when the largest absolute operator gradient is below this (default 1e-3)."
+"  -ag, --adapt-gradtol  Stop ADAPT when the norm of the gradient vector over the operator pool is below this (default 1e-3)."
 "  --adapt-grad-step     Central-difference step for ADAPT operator gradients (default 1e-4)."
 "  -af, --adapt-fvaltol  Energy change tolerance (default disabled)."
 "  -am, --adapt-maxeval  Maximum ADAPT iterations (default 50)."
@@ -138,7 +138,7 @@ Example – ADAPT-VQE on a GPU, with the L-BFGS inner optimizer using SPSA gradi
 ./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt -b NVGPU -o LD_LBFGS --spsa --adapt-maxeval 50
 ```
 
-Example - Batched-ADAPT-VQE: append up to `-ak` operators in each ADAPT iteration, largest gradient first, choosing only operators whose absolute gradient is at least $\tau |g_{max}|$, where $g_{max}$ is the largest operator gradient and $\tau > 0$ is set by `-at`.
+Example - Batched-ADAPT-VQE: append up to `-ak` distinct operators in each ADAPT iteration, largest gradient first, choosing only operators whose absolute gradient is at least $\tau |g_{max}|$, where $g_{max}$ is the largest operator gradient and $\tau > 0$ is set by `-at`. As in single-operator ADAPT, the candidates are the whole pool, so an operator already in the ansatz can be appended again.
 
 ```bash
 ./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt -ak 10 -at 0.5
@@ -537,12 +537,14 @@ On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with schedu
 
 **Tolerances:**
 
-- Gradient tolerance (ADAPT): 1e-3. ADAPT stops when the largest absolute operator gradient is below it.
+- Gradient tolerance (ADAPT): 1e-3. In each iteration ADAPT computes the energy gradient of every pool operator, including those already in the ansatz, and stops when the L2 norm of this gradient vector is below the tolerance. Otherwise it appends the operator with the largest absolute gradient, which may already be in the ansatz, and reoptimizes all amplitudes. These are the rules of Grimsley et al., [Nat. Commun. 10, 3007 (2019)](https://doi.org/10.1038/s41467-019-10988-2).
 - Energy tolerance (ADAPT): Disabled by default. When enabled, ADAPT stops when energy change between iterations drops below this threshold.
 
 **Time Limits:** `--maxtime` limits the wall-clock time in seconds of the VQE optimization, or of each ADAPT inner optimization. In the CLI, a value less than or equal to 0 means no limit, which is the default. The Python fields `max_time` and `adapt_max_time` have no limit by default and accept only positive values.
 
-**Exit Status:** `nwq_vqe` exits with status 0 when its summary reports `Converged: yes` and with status 1 otherwise, for example when ADAPT-VQE stops at the `-am` iteration limit.
+**ADAPT Inner Optimizer:** The inner optimizations of ADAPT-VQE use `LD_LBFGS` by default. The gradient-norm rule assumes that each inner optimization reaches a minimum. If one returns its starting amplitudes, as `LN_COBYLA` can with a small `--maxeval` and many amplitudes, the state does not change and every later iteration would repeat it, so ADAPT stops and reports that it did not converge.
+
+**Exit Status:** `nwq_vqe` exits with status 0 when its summary reports `Converged: yes` and with status 1 otherwise, for example when ADAPT-VQE stops at the `-am` iteration limit or because an inner optimization did not change the amplitudes.
 
 ### VQE-specific vqe_options
 
@@ -556,6 +558,7 @@ On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with schedu
 ### ADAPT-specific vqe_options
 
 - `adapt_initial_parameters`: Starting amplitudes for the inner optimization of the ADAPT iteration whose parameter count equals their length. They replace the amplitudes carried over from earlier iterations, and a list of any other length is not used
+- `adapt_optimizer`: NLopt optimizer for the ADAPT inner optimizations (default `LD_LBFGS`)
 - `adapt_max_evaluations`: Limit on optimizer objective calls per ADAPT inner optimization
 - `adapt_max_time`: Time limit per ADAPT inner optimization
 - `adapt_gradient_step`: Central-difference step for ADAPT operator gradients (default 1e-4)

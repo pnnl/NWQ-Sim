@@ -60,7 +60,7 @@ namespace vqe
     double adapt_batch_tau = 1.0;              // Gradient threshold fraction relative to max gradient
 
     // Optimizer configuration for ADAPT inner optimizations
-    nlopt::algorithm adapt_optimizer = nlopt::LN_COBYLA;
+    nlopt::algorithm adapt_optimizer = nlopt::LD_LBFGS;
     double adapt_lower_bound = -1.0 * 3.14159265358979323846;
     double adapt_upper_bound = 1.0 * 3.14159265358979323846;
     std::size_t adapt_max_evaluations = 100;

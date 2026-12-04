@@ -763,19 +763,6 @@ struct MpiGuard
     const auto &pool_components = ansatz.pool_operator_components();
     const auto pool_size = pool_components.size();
     const auto &pool_excitations = ansatz.pool_excitations();
-    std::vector<bool> selected(pool_size, false);
-
-    // Mark already selected operators if resuming
-    if (start_iteration > 0)
-    {
-      for (std::size_t idx : ansatz.selected_indices())
-      {
-        if (idx < pool_size)
-        {
-          selected[idx] = true;
-        }
-      }
-    }
 
     std::size_t total_energy_evals = 0; // MZ: I think what supposed to be printed is mistaken during the code re-organization
                                            // It was the number of optimizaton in each ADAPT round, not how many circuit evaluations
@@ -808,10 +795,9 @@ struct MpiGuard
       for (std::size_t idx = 0; idx < pool_size; ++idx)
 #endif
       {
-        if (selected[idx])
-        {
-          continue;
-        }
+        // Every pool operator is a candidate in every iteration, including those already in
+        // the ansatz, which ADAPT may append again (Grimsley et al., Nat. Commun. 10, 3007
+        // (2019), doi:10.1038/s41467-019-10988-2, algorithm steps 5 and 7).
         scratch_plus.copy_state_from(backend);
         for (const auto &component : pool_components[idx])
         {
@@ -855,7 +841,17 @@ struct MpiGuard
       MPI_Allreduce(MPI_IN_PLACE, gradient_magnitudes.data(), gradient_count, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
 #endif
 
-      if (max_gradient < options.adapt_gradient_tolerance)
+      // ADAPT stops when the L2 norm of the gradient vector over the whole pool falls below
+      // the tolerance (Grimsley et al. 2019, algorithm step 6). A zero vector stops it for
+      // any tolerance, because no operator would lower the energy.
+      double gradient_norm = 0.0;
+      for (const double magnitude : gradient_magnitudes)
+      {
+        gradient_norm += magnitude * magnitude;
+      }
+      gradient_norm = std::sqrt(gradient_norm);
+
+      if (gradient_norm < options.adapt_gradient_tolerance || gradient_norm == 0.0)
       {
         auto iteration_end = std::chrono::steady_clock::now();  // MZ: timer end
         std::chrono::duration<double> iteration_duration = iteration_end - iteration_start;
@@ -870,22 +866,20 @@ struct MpiGuard
           oss << std::setw(4) << iter+1 << "  "
               << std::setw(20) << std::fixed << std::setprecision(12) << base_energy << "  "
               << std::setw(7) << 0 << "  "
-              << std::scientific << std::setprecision(3) << max_gradient
+              << std::scientific << std::setprecision(3) << gradient_norm
               << std::setw(9) << time_str << "  |  converged\n";
           std::cout << oss.str();
         }
         break;
       }
 
+      // Append the operators with the largest gradients, at most adapt_batch_max_operators
+      // distinct ones per iteration, each with a gradient of at least tau times the largest.
       const double batch_threshold = options.adapt_batch_tau * max_gradient;
       std::vector<std::pair<std::size_t, double>> candidate_ops;
       candidate_ops.reserve(pool_size);
       for (std::size_t idx = 0; idx < pool_size; ++idx)
       {
-        if (selected[idx])
-        {
-          continue;
-        }
         const double magnitude = gradient_magnitudes[idx];
         if (magnitude >= batch_threshold && magnitude > 0.0)
         {
@@ -906,7 +900,6 @@ struct MpiGuard
       {
         const std::size_t idx = entry.first;
         ansatz.add_operator(idx, 0.0);
-        selected[idx] = true;
         selected_batch_indices.push_back(idx);
       }
 
@@ -939,6 +932,7 @@ struct MpiGuard
           circ.set_parameter(i, current_params[i]);
         }
       }
+      const std::vector<double> start_params = current_params;
       double min_value = 0.0;
       int num_evals = 0;
       nlopt::result status = nlopt::FAILURE;
@@ -1087,7 +1081,7 @@ struct MpiGuard
         row << std::setw(4) << iter+1 << "  ";
         row << std::fixed << std::setprecision(12) << std::setw(20) << optimized_energy << "  ";
         row << std::setw(7) << num_evals << "  ";
-        row << std::scientific << std::setprecision(3) << std::setw(8) << max_gradient << std::setw(9) << time_str << "  |  ";
+        row << std::scientific << std::setprecision(3) << std::setw(8) << gradient_norm << std::setw(9) << time_str << "  |  ";
         row << std::defaultfloat;
         row << std::setw(9) << counts.single_qubit << "  "
             << std::setw(9) << counts.two_qubit << "  |  "
@@ -1119,6 +1113,20 @@ struct MpiGuard
       }
       result.iterations = iter + 1;
 
+      // An inner optimization that returns its starting point leaves the state unchanged, so
+      // every later iteration would select the same operators and stop at the same point.
+      if (current_params == start_params)
+      {
+        if (world_rank == 0)
+        {
+          std::cerr << "[adapt] The inner optimizer returned its starting parameters in iteration "
+                    << iter + 1 << ", so later iterations would repeat it. ADAPT stops without "
+                    << "convergence. Raise the evaluation limit (--maxeval, adapt_max_evaluations) "
+                    << "or use a gradient-based optimizer such as LD_LBFGS." << std::endl;
+        }
+        break;
+      }
+
       if (options.adapt_energy_tolerance > 0.0 &&
           std::abs(previous_energy - optimized_energy) < options.adapt_energy_tolerance)
       {
@@ -1135,8 +1143,8 @@ struct MpiGuard
       previous_energy = optimized_energy;
     }
 
-    // ADAPT has converged when its own stopping rule fired: the largest operator gradient
-    // fell below adapt_gradient_tolerance or the energy change below adapt_energy_tolerance.
+    // ADAPT has converged when its own stopping rule fired: the norm of the pool gradient
+    // vector fell below adapt_gradient_tolerance or the energy change below adapt_energy_tolerance.
     // Reaching adapt_max_iterations is not convergence, whatever the inner solves returned.
     result.converged = converged;
     if (!converged)
