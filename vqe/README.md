@@ -419,7 +419,7 @@ Creates `hamiltonian.txt-vqe_params.txt` with the final optimized parameters.
 
 #### Reading parameters from earlier releases
 
-Standard UCCSD and ADAPT-VQE print, save and return every excitation amplitude with the opposite sign from the legacy convention. A legacy amplitude $t$ corresponds to $-t$ in the current convention. To pass a legacy amplitude vector directly to the standard C++ or Python VQE interface, negate each entry. The CLI applies this sign change when loading an unmarked legacy parameter file or checkpoint. For CUDA and HIP builds predating PR 49, also check the angle scaling below.
+Standard UCCSD and ADAPT-VQE print, save and return every excitation amplitude with the opposite sign from the legacy convention. A legacy amplitude $t$ corresponds to $-t$ in the current convention. To pass a legacy amplitude vector directly to the standard C++ or Python VQE interface, negate each entry. The CLI applies this sign change when loading an unmarked legacy parameter file or checkpoint. For GPU runs of CUDA and HIP builds predating PR 49, also check the angle scaling below.
 
 NWQ-Sim applies the Pauli rotation $\exp(-i\theta P/2)$. Earlier versions used the opposite rotation direction when the Pauli string $P$ contained an odd number of Y operators. When `--init-params` reads an unmarked file, it converts the angles for the gates in the chosen ansatz. A parameter shared by several odd-Y rotations changes sign once. Parameters used only by even-Y rotations keep their values. A nonzero parameter shared across both parities can require incompatible signs, in which case the loader reports the parameter index.
 
@@ -427,7 +427,7 @@ New `--save-params` files end the numeric row with the comment `# NWQ-Sim Pauli 
 
 `qflow_nwqsim` keeps the QFlow amplitude convention for initial parameters, optimizer bounds and labeled outputs. To use a standard UCCSD VQE input vector in the current Pauli convention with the same ansatz settings in QFlow, negate each excitation parameter. The four-argument QFlow interface takes its inputs in memory. ExaChem maps the labeled output to T1/T2 tensors using its orbital ordering and antisymmetry signs, and reads those tensors for cycle restarts.
 
-CUDA and HIP builds predating [PR 49](https://github.com/pnnl/NWQ-Sim/pull/49) also used $\theta$ where the current kernel uses $\theta/2$. If a file came from one of those builds, double its Pauli angles before the sign conversion to reproduce the original rotations. The old file does not identify the producing backend or build.
+CUDA and HIP builds predating [PR 49](https://github.com/pnnl/NWQ-Sim/pull/49) also used $\theta$ where the current kernel uses $\theta/2$, so every parameter from their GPU runs is half the value that produces the same rotations now. This applies to standard UCCSD and ADAPT-VQE parameters, whether returned by the C++ or Python interface or saved in a parameter file or checkpoint (and likewise to amplitudes returned by `qflow_nwqsim` and to the T1/T2 tensors ExaChem wrote from them). Double each such value before reusing it. The sign change described above still applies to the standard UCCSD and ADAPT-VQE values, and the CLI makes it itself when it loads an unmarked file (QFlow amplitudes keep their signs). An old parameter file does not record the backend or build that produced it, so identify such runs from the job records.
 
 ### Gradient Methods
 
