@@ -58,12 +58,13 @@ struct MpiGuard
 
     constexpr double kCoeffCutoff = 1e-10;
 
-    // NLopt local algorithms that draw no random numbers (COBYLA uses a fixed-seed generator
-    // for its simplex). With one of them and without SPSA, an ADAPT iteration is a function
-    // of the state it starts from.
-    bool is_deterministic_local_optimizer(nlopt::algorithm algorithm)
+    // Whether the inner optimization of an ADAPT iteration is a function of its starting
+    // amplitudes. The listed NLopt local algorithms draw no random numbers (COBYLA uses a
+    // fixed-seed generator for its simplex). SPSA draws new perturbations, but only the LD_
+    // algorithms request gradients, so it matters only for them.
+    bool inner_optimization_is_deterministic(const vqe_options &options)
     {
-      switch (algorithm)
+      switch (options.adapt_optimizer)
       {
       case nlopt::LD_LBFGS:
       case nlopt::LD_VAR1:
@@ -74,6 +75,7 @@ struct MpiGuard
       case nlopt::LD_TNEWTON_PRECOND_RESTART:
       case nlopt::LD_MMA:
       case nlopt::LD_SLSQP:
+        return !options.use_spsa_gradient;
       case nlopt::LN_COBYLA:
       case nlopt::LN_BOBYQA:
       case nlopt::LN_NEWUOA:
@@ -1149,11 +1151,14 @@ struct MpiGuard
       result.iterations = iter + 1;
 
       // When the optimized amplitudes equal the carried ones, this iteration ends in the state
-      // the previous one ended in. If the iteration is deterministic, every later iteration
-      // would select the same operators and stop at the same point. SPSA gradients and
-      // stochastic optimizers can still move in a later iteration, so ADAPT continues then.
-      if (!options.use_spsa_gradient && is_deterministic_local_optimizer(options.adapt_optimizer) &&
-          current_params == carried_params)
+      // the previous one ended in. Every later iteration would then select the same operators
+      // and stop at the same point, provided that nothing outside that state changes it: the
+      // inner optimization is deterministic, it did not stop on its time limit, and no
+      // adapt_initial_parameters remain for a later iteration with more amplitudes.
+      const bool amplitudes_unchanged = current_params == carried_params;
+      if (amplitudes_unchanged && inner_optimization_is_deterministic(options) &&
+          status != nlopt::MAXTIME_REACHED &&
+          options.adapt_initial_parameters.size() <= current_params.size())
       {
         if (world_rank == 0)
         {
@@ -1165,7 +1170,9 @@ struct MpiGuard
         break;
       }
 
-      if (options.adapt_energy_tolerance > 0.0 &&
+      // An iteration that left the amplitudes unchanged has a zero energy change by
+      // construction, which says nothing about convergence.
+      if (options.adapt_energy_tolerance > 0.0 && !amplitudes_unchanged &&
           std::abs(previous_energy - optimized_energy) < options.adapt_energy_tolerance)
       {
         if (options.verbose)
