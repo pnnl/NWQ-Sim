@@ -153,6 +153,7 @@ Unified configuration for both VQE and ADAPT-VQE workflows.
 - `random_seed` : `Optional[int]` - Seed for reproducible randomness
 - `optimizer` : `str` - NLopt optimizer name (e.g., `"LN_COBYLA"`)
 - `max_evaluations`, `relative_tolerance`, `absolute_tolerance`, `stop_value` - Convergence controls
+- `gradient_step`, `central_difference` - Finite-difference gradients with step h, from x+h and x-h by default, or from x+h alone when `central_difference` is `False`
 - `lower_bound`, `upper_bound` - Global parameter bounds
 - `trotter_steps`, `symmetry_level` - UCCSD ansatz configuration
 

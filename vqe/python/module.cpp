@@ -517,7 +517,10 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("gradient_step must be positive");
           }
           opts.gradient_step = step;
-        }, "One-sided finite-difference step size for optimizer gradients")
+        }, "Finite-difference step h for optimizer gradients (default 1e-5)")
+      .def_property("central_difference", [](const vqe::vqe_options &opts)
+                    { return opts.central_difference; }, [](vqe::vqe_options &opts, bool central)
+                    { opts.central_difference = central; }, "Gradient by central differences at x+-h (default True, 2N evaluations per gradient). False uses forward differences at x+h (N+1 evaluations), whose larger error can stop LD_LBFGS before it meets its tolerance.")
       .def_property("status_interval", [](const vqe::vqe_options &opts)
                     { return opts.status_interval; }, [](vqe::vqe_options &opts, std::size_t interval)
                     {

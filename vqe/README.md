@@ -85,11 +85,12 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  -ub, --ubound         Optimizer upper bound (default π)."
 "  --reltol              Relative tolerance termination criterion."
 "  --abstol              Absolute tolerance termination criterion (default 1e-6)."
-"  --grad-step           One-sided finite-difference step for VQE and ADAPT optimizer gradients (default 1e-5)."
+"  --grad-step           Finite-difference step h for VQE and ADAPT optimizer gradients (default 1e-5)."
+"  --forward-diff        Use forward differences at x+h (N+1 evals per gradient) instead of central differences at x+-h (2N evals)."
 "  --stopval             Objective stop value."
 "  --maxeval             Maximum number of function evaluations in VQE optimization (default 100)."
 "  --maxtime             Maximum VQE optimizer time (seconds)."
-"  --spsa                Enable SPSA gradient estimation (2 evals) instead of coordinate differences (N+1 evals)."
+"  --spsa                Enable SPSA gradient estimation (2 evals) instead of finite differences (2N evals, N+1 with --forward-diff)."
 "  --init-params         [For VQE only] Initial parameters: single value (repeat for all) or file with comma-separated values."
 "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt."
 "OPTIONAL (ADAPT-VQE)"
@@ -174,6 +175,7 @@ ansatz.build()
 options = vqe.Options()
 options.optimizer = "LD_LBFGS"
 options.max_evaluations = 1000
+options.central_difference = True  # Gradients from x+h and x-h (the default)
 options.use_gpu = True
 options.relative_tolerance = 1e-8
 options.initial_parameters = [0.1, -0.2]  # One value per independent amplitude (ansatz.num_parameters, 2 here)
@@ -425,8 +427,8 @@ The module supports multiple gradient estimation methods for optimization:
 
 **Numerical gradients (default for derivative-based optimizers):**
 
-- With `--grad-step h` (default `1e-5`), standard VQE and the ADAPT inner optimizer evaluate each parameter at `x+h`.
-- Requires N+1 function evaluations per gradient
+- With `--grad-step h` (default `1e-5`), standard VQE and the ADAPT inner optimizer use central differences, evaluating each parameter at `x+h` and `x-h`. A gradient takes 2N function evaluations, and its error is of order h².
+- `--forward-diff` (Python: `options.central_difference = False`) evaluates only `x+h`, which takes N+1 evaluations with an error of order h. Near a minimum that error can be as large as the gradient, and `LD_LBFGS` may then stop with an NLopt failure before it meets its tolerance.
 - More accurate for smooth functions
 
 **SPSA gradient (Simultaneous Perturbation Stochastic Approximation):**

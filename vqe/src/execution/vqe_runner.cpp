@@ -167,7 +167,8 @@ namespace vqe
       iteration_logger *logger = nullptr;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
-      double gradient_step = 1e-5;     // Forward-difference step size
+      double gradient_step = 1e-5;     // Finite-difference step h
+      bool central_difference = true;  // x+-h (O(h^2) error) when true, x+h (O(h) error) when false
     };
 
     template <typename Backend>
@@ -261,14 +262,28 @@ namespace vqe
           {
             const double x_original = x[i];
 
-            // Forward difference: grad[i] = [E(x + ε) - E(x)] / ε
             circuit.set_parameter(i, x_original + epsilon);
             ctx->backend->reset();
             ctx->backend->apply(ctx->ansatz->get_circuit());
             const double energy_plus = ctx->backend->expectation(*ctx->terms).real();
             ++(*ctx->eval_count);
 
-            grad[i] = (energy_plus - expectation) / epsilon;
+            if (ctx->central_difference)
+            {
+              // [E(x + h) - E(x - h)] / 2h. Its O(h^2) error stays below the true gradient
+              // near a minimum, where the O(h) forward error can stall LD_LBFGS's line search.
+              circuit.set_parameter(i, x_original - epsilon);
+              ctx->backend->reset();
+              ctx->backend->apply(ctx->ansatz->get_circuit());
+              const double energy_minus = ctx->backend->expectation(*ctx->terms).real();
+              ++(*ctx->eval_count);
+              grad[i] = (energy_plus - energy_minus) / (2.0 * epsilon);
+            }
+            else
+            {
+              // [E(x + h) - E(x)] / h, one evaluation per parameter instead of two.
+              grad[i] = (energy_plus - expectation) / epsilon;
+            }
             circuit.set_parameter(i, x_original);
           }
         }
@@ -398,7 +413,7 @@ namespace vqe
       std::mt19937 rng(rng_seed);
       objective_context<Backend> context{&ansatz, &backend, &pauli_terms, &eval_count, &apply_time, &expectation_time, &logger,
                                           options.use_spsa_gradient, &rng,
-                                          options.gradient_step};
+                                          options.gradient_step, options.central_difference};
       opt.set_min_objective(objective_function_impl<Backend>, &context);
 
       double min_value = 0.0;

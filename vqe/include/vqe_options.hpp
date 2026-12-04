@@ -38,7 +38,8 @@ namespace vqe
     std::size_t max_evaluations = 100;
     double relative_tolerance = -1.0;
     double absolute_tolerance = 1e-6;
-    double gradient_step = 1e-5; // One-sided finite-difference step for optimizer gradients
+    double gradient_step = 1e-5; // Finite-difference step h for optimizer gradients
+    bool central_difference = true; // Evaluate x+-h (2N evaluations per gradient); false evaluates x+h (N+1)
     double stop_value = -std::numeric_limits<double>::infinity();
     double max_time = -1.0;
     double iteration_improvement_tolerance = 1e-8;
@@ -71,7 +72,7 @@ namespace vqe
     std::size_t adapt_status_interval = 25;
     std::unordered_map<std::string, double> adapt_algorithm_parameters;
     std::vector<double> adapt_initial_parameters;
-    bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation (2 evals instead of N+1)
+    bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation (2 evals instead of 2N, or N+1 with forward differences)
     std::string adapt_load_state_file;  // Load ADAPT-VQE state from file to resume optimization
   };
 

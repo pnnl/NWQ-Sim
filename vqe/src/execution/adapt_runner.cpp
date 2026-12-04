@@ -433,7 +433,8 @@ struct MpiGuard
       std::size_t *eval_count = nullptr;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
-      double gradient_step = 1e-5;
+      double gradient_step = 1e-5;     // Finite-difference step h
+      bool central_difference = true;  // x+-h (O(h^2) error) when true, x+h (O(h) error) when false
     };
 
     template <typename Backend>
@@ -538,8 +539,26 @@ struct MpiGuard
               throw std::runtime_error("Non-finite energy at displaced parameter " + std::to_string(i));
             }
 
-            grad[i] = (energy_plus - energy) / epsilon;
-            // std::cout << ">>>>>>>>>> DEBUG: grad[" << i << "] = " << grad[i] << std::endl;
+            if (ctx->central_difference)
+            {
+              // [E(x + h) - E(x - h)] / 2h. Its O(h^2) error stays below the true gradient
+              // near a minimum, where the O(h) forward error can stall LD_LBFGS's line search.
+              circuit_ref.set_parameter(i, x_original - epsilon);
+              ctx->backend->reset();
+              ctx->backend->apply(circuit_ref);
+              const double energy_minus = ctx->backend->expectation(*ctx->terms).real();
+              ++(*ctx->eval_count);
+              if (!std::isfinite(energy_minus))
+              {
+                throw std::runtime_error("Non-finite energy at displaced parameter " + std::to_string(i));
+              }
+              grad[i] = (energy_plus - energy_minus) / (2.0 * epsilon);
+            }
+            else
+            {
+              // [E(x + h) - E(x)] / h, one evaluation per parameter instead of two.
+              grad[i] = (energy_plus - energy) / epsilon;
+            }
             circuit_ref.set_parameter(i, x_original);
           }
         }
@@ -980,7 +999,7 @@ struct MpiGuard
 
           objective_context<Backend> ctx{&circ, &backend, &pauli_terms, &total_energy_evals,
                                           options.use_spsa_gradient, &rng,
-                                          options.gradient_step};
+                                          options.gradient_step, options.central_difference};
           opt.set_min_objective(objective_function_impl<Backend>, &ctx);
 
           try
@@ -1005,9 +1024,10 @@ struct MpiGuard
           catch (const std::runtime_error &ex)
           {
             // LD_LBFGS returns NLOPT_FAILURE without a message when its line search cannot
-            // lower the energy along the forward-difference gradient, whose O(gradient_step)
-            // error exceeds the true gradient near a minimum. The parameters then hold the
-            // last iterate that the line search accepted, and ADAPT continues from them.
+            // lower the energy along the finite-difference gradient, whose error (O(h) for
+            // forward differences, O(h^2) for central) can exceed the true gradient near a
+            // minimum. The parameters then hold the last iterate that the line search
+            // accepted, and ADAPT continues from them.
             // Other algorithms can return the same status without a usable point (GD_STOGO
             // with a small evaluation budget leaves the new parameter at its start), so they
             // abort before the checkpoint is written. An exception from the objective arrives

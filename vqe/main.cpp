@@ -131,11 +131,12 @@ namespace
               << "  -ub, --ubound         Optimizer upper bound (default π).\n"
               << "  --reltol              Relative tolerance termination criterion.\n"
               << "  --abstol              Absolute tolerance termination criterion (default 1e-6).\n"
-              << "  --grad-step           One-sided finite-difference step for VQE and ADAPT optimizer gradients (default 1e-5).\n"
+              << "  --grad-step           Finite-difference step h for VQE and ADAPT optimizer gradients (default 1e-5).\n"
+              << "  --forward-diff        Use forward differences at x+h (N+1 evals per gradient) instead of central differences at x+-h (2N evals).\n"
               << "  --stopval             Objective stop value.\n"
               << "  --maxeval             Maximum number of function evaluations in VQE optimization (default 100).\n"
               << "  --maxtime             Maximum VQE optimizer time (seconds).\n"
-              << "  --spsa                Enable SPSA gradient estimation (2 evals) instead of coordinate differences (N+1 evals).\n"
+              << "  --spsa                Enable SPSA gradient estimation (2 evals) instead of finite differences (2N evals, N+1 with --forward-diff).\n"
               << "  --init-params         [For VQE only] Initial parameters: a single value (repeat for all) or a file with comma-separated values.\n"
               << "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt.\n"
               << "OPTIONAL (ADAPT-VQE)\n"
@@ -558,6 +559,11 @@ namespace
         config.options.gradient_step = step;
         continue;
       }
+      if (arg == "--forward-diff")
+      {
+        config.options.central_difference = false;
+        continue;
+      }
       if (arg == "--maxeval")
       {
         if (i + 1 >= argc)
@@ -863,7 +869,7 @@ namespace
         std::cout << " (SPSA gradient)";
       }
       std::cout << std::endl;
-      std::cout << "  Grad step (FD)        : " << opts.gradient_step << std::endl;
+      std::cout << "  Grad step (FD)        : " << opts.gradient_step << (opts.central_difference ? " (central)" : " (forward)") << std::endl;
       std::cout << "  Parameter bounds      : [" << opts.lower_bound << ", " << opts.upper_bound << "]" << std::endl;
       if (opts.max_evaluations > 0)
       {
@@ -1024,7 +1030,7 @@ namespace
       std::cout << "  OP Gradient tolerance : " << opts.adapt_gradient_tolerance << std::endl;
       std::cout << "  Batch size (K)        : " << opts.adapt_batch_max_operators << std::endl;
       std::cout << "  Batch threshold (tau) : " << opts.adapt_batch_tau << std::endl;
-      std::cout << "  VQE grad step (FD)    : " << opts.gradient_step << std::endl;
+      std::cout << "  VQE grad step (FD)    : " << opts.gradient_step << (opts.central_difference ? " (central)" : " (forward)") << std::endl;
       if (opts.adapt_energy_tolerance > 0.0)
       {
         std::cout << "  Energy tolerance      : " << opts.adapt_energy_tolerance << std::endl;
