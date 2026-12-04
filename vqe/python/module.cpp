@@ -111,9 +111,10 @@ namespace
     bool use_gpu_ = false;
   };
 
+  // NLopt code such as "LD_LBFGS", the form Options.optimizer accepts.
   std::string algorithm_to_string(nlopt::algorithm algo)
   {
-    const char *name = nlopt::algorithm_name(algo);
+    const char *name = nlopt_algorithm_to_string(static_cast<nlopt_algorithm>(algo));
     if (name)
     {
       return std::string(name);
@@ -351,9 +352,9 @@ PYBIND11_MODULE(_core, m)
                     { env.xacc_indexing = use_xacc; }, "Use XACC ordering convention")
       .def_property("constant_energy", [](const vqe::molecular_environment &env)
                     { return env.constant_energy; }, [](vqe::molecular_environment &env, double energy)
-                    { env.constant_energy = energy; }, "Nuclear repulsion energy")
-      .def("occupied_orbitals", &vqe::molecular_environment::occupied_orbitals, "Get list of occupied orbital indices")
-      .def("virtual_orbitals", &vqe::molecular_environment::virtual_orbitals, "Get list of virtual orbital indices")
+                    { env.constant_energy = energy; }, "Constant energy offset kept with the system for reference. Energies take the constant term from the Hamiltonian terms, not from this value.")
+      .def("occupied_orbitals", &vqe::molecular_environment::occupied_orbitals, "Number of doubly occupied spatial orbitals in the closed-shell reference, n_electrons // 2")
+      .def("virtual_orbitals", &vqe::molecular_environment::virtual_orbitals, "Number of virtual spatial orbitals, n_spatial - occupied_orbitals()")
       .def("total_qubits", &vqe::molecular_environment::total_qubits, "Total number of qubits needed")
       .def("qubit_index", &vqe::molecular_environment::qubit_index, py::arg("orbital_index"), py::arg("kind"), py::arg("spin"), "Get qubit index for given orbital")
       .def("__repr__", [](const vqe::molecular_environment &env)
@@ -411,13 +412,13 @@ PYBIND11_MODULE(_core, m)
                     { opts.verbose = verbose; }, "Enable verbose logging")
       .def_property("use_gpu", [](const vqe::vqe_options &opts)
                     { return opts.use_gpu; }, [](vqe::vqe_options &opts, bool use_gpu)
-                    { opts.use_gpu = use_gpu; }, "Use GPU acceleration when available")
+                    { opts.use_gpu = use_gpu; }, "Run on the GPU. This needs a CUDA or HIP build, and on other builds the run raises RuntimeError. check_gpu_support() tells which build is installed.")
       .def_property("use_xacc_indexing", [](const vqe::vqe_options &opts)
                     { return opts.use_xacc_indexing; }, [](vqe::vqe_options &opts, bool value)
-                    { opts.use_xacc_indexing = value; }, "Use XACC orbital ordering convention")
+                    { opts.use_xacc_indexing = value; }, "Use the XACC/Qiskit spin-orbital ordering (default True) in run_from_file and adapt. run() takes the ordering from the System of its ansatz.")
       .def_property("random_seed", [](const vqe::vqe_options &opts) -> std::optional<unsigned>
                     { return opts.random_seed; }, [](vqe::vqe_options &opts, std::optional<unsigned> seed)
-                    { opts.random_seed = seed; }, "Optional random seed for deterministic behaviours")
+                    { opts.random_seed = seed; }, "Seed for the random perturbations of SPSA gradients, which only the C++ library and the CLI enable. Python runs use no random numbers.")
       .def_property("trotter_steps", [](const vqe::vqe_options &opts)
                     { return opts.trotter_steps; }, [](vqe::vqe_options &opts, std::size_t steps)
                     {
@@ -426,28 +427,28 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("trotter_steps must be positive");
           }
           opts.trotter_steps = steps;
-        }, "Number of Trotter steps n for UCCSD. Each step applies every excitation with amplitude t/n, so the parameter count does not depend on n.")
+        }, "Number of Trotter steps n for the UCCSD ansatz of run_from_file. Each step applies every excitation with amplitude t/n, so the parameter count does not depend on n. run() uses the ansatz it is given.")
       .def_property("symmetry_level", [](const vqe::vqe_options &opts)
                     { return opts.symmetry_level; }, [](vqe::vqe_options &opts, std::size_t level)
-                    { opts.symmetry_level = level; }, "Symmetry reduction level")
+                    { opts.symmetry_level = level; }, "UCCSD symmetry level for run_from_file and adapt (default 3). At 1 and above, a single or same-spin double excitation shares its amplitude with its spin-flipped copy. Levels 2 and 3 build the same ansatz and also pair mixed-spin doubles. Level 0 gives every excitation its own amplitude. run() uses the ansatz it is given.")
       .def_property("lower_bound", [](const vqe::vqe_options &opts)
                     { return opts.lower_bound; }, [](vqe::vqe_options &opts, double bound)
                     {
           opts.lower_bound = bound;
           opts.adapt_lower_bound = bound;
-        }, "Lower bound for optimizer parameters")
+        }, "Lower bound for optimizer parameters. Also sets adapt_lower_bound.")
       .def_property("upper_bound", [](const vqe::vqe_options &opts)
                     { return opts.upper_bound; }, [](vqe::vqe_options &opts, double bound)
                     {
           opts.upper_bound = bound;
           opts.adapt_upper_bound = bound;
-        }, "Upper bound for optimizer parameters")
+        }, "Upper bound for optimizer parameters. Also sets adapt_upper_bound.")
       .def_property("max_evaluations", [](const vqe::vqe_options &opts)
                     { return opts.max_evaluations; }, [](vqe::vqe_options &opts, std::size_t value)
                     {
           opts.max_evaluations = value;
           opts.adapt_max_evaluations = value;
-        }, "Maximum objective evaluations")
+        }, "Maximum optimizer objective calls (default 100). A gradient-based optimizer computes the energy and its gradient in each call, which costs 2N+1 energy evaluations with central differences. LD_LBFGS checks the limit only between line searches, so it can make more calls, up to the end of the line search in progress. Also sets adapt_max_evaluations.")
       .def_property("relative_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.relative_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
@@ -457,7 +458,7 @@ PYBIND11_MODULE(_core, m)
           }
           opts.relative_tolerance = tol;
           opts.adapt_relative_tolerance = tol;
-        }, "Relative convergence tolerance")
+        }, "Relative convergence tolerance. Also sets adapt_relative_tolerance.")
       .def_property("absolute_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.absolute_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
@@ -467,13 +468,13 @@ PYBIND11_MODULE(_core, m)
           }
           opts.absolute_tolerance = tol;
           opts.adapt_absolute_tolerance = tol;
-        }, "Absolute convergence tolerance")
+        }, "Absolute convergence tolerance. Also sets adapt_absolute_tolerance.")
       .def_property("stop_value", [](const vqe::vqe_options &opts)
                     { return opts.stop_value; }, [](vqe::vqe_options &opts, double value)
                     {
           opts.stop_value = value;
           opts.adapt_stop_value = value;
-        }, "Target objective value for early stopping")
+        }, "Target objective value for early stopping. Also sets adapt_stop_value.")
       .def_property("max_time", [](const vqe::vqe_options &opts)
                     { return opts.max_time; }, [](vqe::vqe_options &opts, double seconds)
                     {
@@ -483,20 +484,20 @@ PYBIND11_MODULE(_core, m)
           }
           opts.max_time = seconds;
           opts.adapt_max_time = seconds;
-        }, "Maximum wall-clock time (seconds)")
+        }, "Maximum wall-clock time in seconds for the VQE optimization (default no limit). A value set here must be positive. Also sets adapt_max_time.")
       .def_property("optimizer", [](const vqe::vqe_options &opts)
                     { return algorithm_to_string(opts.optimizer); }, [](vqe::vqe_options &opts, const std::string &name)
                     {
           auto algo = algorithm_from_string(name);
           opts.optimizer = algo;
           opts.adapt_optimizer = algo;
-        }, "Primary NLopt optimizer name")
+        }, "NLopt algorithm code from list_optimizers(), such as LN_COBYLA (default) or LD_LBFGS. Also sets adapt_optimizer.")
       .def_property("algorithm_parameters", [](const vqe::vqe_options &opts)
                     { return opts.algorithm_parameters; }, [](vqe::vqe_options &opts, const std::unordered_map<std::string, double> &params)
                     {
           opts.algorithm_parameters = params;
           opts.adapt_algorithm_parameters = params;
-        }, "Algorithm-specific NLopt parameters")
+        }, "Algorithm-specific NLopt parameters. Also sets adapt_algorithm_parameters.")
       .def_property("initial_parameters", [](const vqe::vqe_options &opts)
                     { return opts.initial_parameters; }, [](vqe::vqe_options &opts, const std::vector<double> &values)
                     { opts.initial_parameters = values; }, "Initial amplitudes for VQE, one per independent amplitude (UCCSD.num_parameters, excitations related by symmetry share one). Empty starts from zeros. Any other length raises RuntimeError.")
@@ -517,10 +518,10 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("gradient_step must be positive");
           }
           opts.gradient_step = step;
-        }, "Finite-difference step h for optimizer gradients (default 1e-5)")
+        }, "Finite-difference step h for optimizer gradients (default 1e-5). Gradients are used only by gradient-based optimizers, whose codes begin with LD_ or GD_.")
       .def_property("central_difference", [](const vqe::vqe_options &opts)
                     { return opts.central_difference; }, [](vqe::vqe_options &opts, bool central)
-                    { opts.central_difference = central; }, "Gradient by central differences at x+-h (default True, 2N evaluations per gradient). False uses forward differences at x+h (N+1 evaluations), whose larger error can stop LD_LBFGS before it meets its tolerance.")
+                    { opts.central_difference = central; }, "Gradient by central differences at x+-h (default True, 2N+1 energy evaluations per gradient, counting x). False uses forward differences at x+h (N+1 evaluations), whose larger error can stop LD_LBFGS before it meets its tolerance.")
       .def_property("status_interval", [](const vqe::vqe_options &opts)
                     { return opts.status_interval; }, [](vqe::vqe_options &opts, std::size_t interval)
                     {
@@ -565,7 +566,7 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("adapt_gradient_step must be positive");
           }
           opts.adapt_gradient_step = step;
-        }, "Finite-difference step for ADAPT gradients")
+        }, "Central-difference step for the operator gradients that select ADAPT operators (default 1e-4)")
       .def_property("adapt_gradient_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.adapt_gradient_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
@@ -574,7 +575,7 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("adapt_gradient_tolerance must be non-negative");
           }
           opts.adapt_gradient_tolerance = tol;
-        }, "Gradient norm tolerance for ADAPT termination")
+        }, "ADAPT stops when the largest absolute operator gradient is below this value (default 1e-3)")
       .def_property("adapt_energy_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.adapt_energy_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
@@ -586,7 +587,7 @@ PYBIND11_MODULE(_core, m)
         }, "Energy tolerance for ADAPT convergence")
       .def_property("adapt_log_memory", [](const vqe::vqe_options &opts)
                     { return opts.adapt_log_memory; }, [](vqe::vqe_options &opts, bool enabled)
-                    { opts.adapt_log_memory = enabled; }, "Log memory usage during ADAPT execution")
+                    { opts.adapt_log_memory = enabled; }, "Print the peak resident memory (RSS) of the process at the start of each ADAPT iteration, counting iterations from 0")
       .def_property("adapt_optimizer", [](const vqe::vqe_options &opts)
                     { return algorithm_to_string(opts.adapt_optimizer); }, [](vqe::vqe_options &opts, const std::string &name)
                     { opts.adapt_optimizer = algorithm_from_string(name); }, "NLopt optimizer used within ADAPT iterations")
@@ -598,7 +599,7 @@ PYBIND11_MODULE(_core, m)
                     { opts.adapt_upper_bound = bound; }, "Upper bound for ADAPT optimizer")
       .def_property("adapt_max_evaluations", [](const vqe::vqe_options &opts)
                     { return opts.adapt_max_evaluations; }, [](vqe::vqe_options &opts, std::size_t value)
-                    { opts.adapt_max_evaluations = value; }, "Maximum evaluations per ADAPT micro-optimization")
+                    { opts.adapt_max_evaluations = value; }, "Maximum optimizer objective calls in each ADAPT inner optimization (default 100)")
       .def_property("adapt_relative_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.adapt_relative_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
@@ -628,7 +629,7 @@ PYBIND11_MODULE(_core, m)
             throw std::invalid_argument("adapt_max_time must be positive");
           }
           opts.adapt_max_time = seconds;
-        }, "Maximum time per ADAPT optimizer call")
+        }, "Maximum wall-clock time in seconds for each ADAPT inner optimization (default no limit). A value set here must be positive.")
       .def_property("adapt_iteration_improvement_tolerance", [](const vqe::vqe_options &opts)
                     { return opts.adapt_iteration_improvement_tolerance; }, [](vqe::vqe_options &opts, double tol)
                     {
@@ -652,7 +653,7 @@ PYBIND11_MODULE(_core, m)
                     { opts.adapt_algorithm_parameters = params; }, "Algorithm parameters for ADAPT optimizer")
       .def_property("adapt_initial_parameters", [](const vqe::vqe_options &opts)
                     { return opts.adapt_initial_parameters; }, [](vqe::vqe_options &opts, const std::vector<double> &values)
-                    { opts.adapt_initial_parameters = values; }, "Initial parameter guess for ADAPT micro-optimization")
+                    { opts.adapt_initial_parameters = values; }, "Starting amplitudes for the ADAPT inner optimization of the iteration whose parameter count equals their length. They replace the amplitudes carried over from earlier iterations. A list of any other length is not used.")
       .def("__repr__", [](const vqe::vqe_options &opts)
            {
         std::ostringstream oss;
@@ -675,7 +676,7 @@ PYBIND11_MODULE(_core, m)
       .def_property_readonly("evaluations", [](const vqe::vqe_result &result)
                              { return result.evaluations; }, "Number of energy evaluations performed")
       .def_property_readonly("converged", [](const vqe::vqe_result &result)
-                             { return result.converged; }, "Whether optimization converged")
+                             { return result.converged; }, "Whether NLopt ended with a positive status, which includes reaching max_evaluations")
       .def_property_readonly("success", [](const vqe::vqe_result &result)
                              { return result.converged; }, "Alias for converged")
       .def("__repr__", [](const vqe::vqe_result &result)
@@ -716,10 +717,10 @@ PYBIND11_MODULE(_core, m)
         return oss.str(); });
 
   // ============================================================================
-  // Energy evaluator with thread-safe interface
+  // Energy evaluator for external optimizers
   // ============================================================================
 
-  py::class_<EnergyEvaluator>(m, "EnergyEvaluator", "Thread-safe energy evaluator for VQE")
+  py::class_<EnergyEvaluator>(m, "EnergyEvaluator", "Energy evaluator for external optimizers. Do not call one evaluator from several threads at once. Create one evaluator per thread.")
       .def(py::init<const vqe::uccsd_ansatz &, const std::vector<vqe::pauli_term> &, bool>(),
            py::arg("ansatz"), py::arg("pauli_terms"), py::arg("use_gpu") = false,
            "Create energy evaluator")
@@ -903,7 +904,7 @@ PYBIND11_MODULE(_core, m)
                                                                                                            "parameters : list[float]\n"
                                                                                                            "    Variational parameters\n"
                                                                                                            "use_gpu : bool, optional\n"
-                                                                                                           "    Use GPU acceleration if available (default: False)\n\n"
+                                                                                                           "    Run on the GPU (default: False). A build without CUDA or HIP raises RuntimeError.\n\n"
                                                                                                            "Returns\n"
                                                                                                            "-------\n"
                                                                                                            "float\n"
@@ -917,16 +918,16 @@ PYBIND11_MODULE(_core, m)
         {
         std::vector<std::string> optimizers;
         for (int i = 0; i < nlopt::NUM_ALGORITHMS; ++i) {
-          const char* name = nlopt::algorithm_name(static_cast<nlopt::algorithm>(i));
-          if (name && strlen(name) > 0) {
-            optimizers.emplace_back(name);
+          const std::string name = algorithm_to_string(static_cast<nlopt::algorithm>(i));
+          if (!name.empty()) {
+            optimizers.push_back(name);
           }
         }
         return optimizers; }, "Get list of available optimization algorithms\n\n"
              "Returns\n"
              "-------\n"
              "list[str]\n"
-             "    Names of available NLopt algorithms");
+             "    NLopt algorithm codes, such as LD_LBFGS, that Options.optimizer accepts");
 
   m.def("check_gpu_support", []()
         {

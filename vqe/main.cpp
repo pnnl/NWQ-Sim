@@ -116,11 +116,11 @@ namespace
               << "  -l, --list-backends   List available backends and exit.\n"
               << "REQUIRED\n"
               << "  -f, --hamiltonian     Path to the input Hamiltonian file (sum of Fermionic operators).\n"
-              << "  -p, -n, --nparticles  Number of electrons in molecule.\n"
+              << "  -p, -n, --nparticles  Number of electrons, even for the closed-shell UCCSD reference.\n"
               << "OPTIONAL (Hamiltonian, Ansatz and Backend)\n"
               << "  --xacc                Enable XACC/Qiskit indexing scheme (default).\n"
               << "  --ducc                Enable DUCC indexing scheme.\n"
-              << "  --sym, --symm         UCCSD symmetry level (0->none, 1->spin, 2->orbital, 3->full). Default to 3.\n"
+              << "  --sym, --symm         UCCSD symmetry level. 1 pairs singles and same-spin doubles with their spin-flipped copies, 2 and 3 (identical) also mixed-spin doubles, 0 none. Default to 3.\n"
               << "  -b, --backend         Simulation backend (CPU, NVGPU, AMDGPU). MPI parallelism is controlled by mpirun/srun. Default to CPU.\n"
               << "  --seed                Random seed for reproducibility.\n"
               << "OPTIONAL (Global Minimizer)\n"
@@ -130,24 +130,25 @@ namespace
               << "  -lb, --lbound         Optimizer lower bound (default -π).\n"
               << "  -ub, --ubound         Optimizer upper bound (default π).\n"
               << "  --reltol              Relative tolerance termination criterion.\n"
-              << "  --abstol              Absolute tolerance termination criterion (default 1e-6).\n"
+              << "  --abstol              Absolute tolerance termination criterion (default 1e-6 for VQE, none for ADAPT inner optimizations).\n"
               << "  --grad-step           Finite-difference step h for VQE and ADAPT optimizer gradients (default 1e-5).\n"
-              << "  --forward-diff        Use forward differences at x+h (N+1 evals per gradient) instead of central differences at x+-h (2N evals).\n"
+              << "  --forward-diff        Use forward differences at x+h (N+1 energy evaluations per gradient) instead of central differences at x+-h (2N+1).\n"
               << "  --stopval             Objective stop value.\n"
-              << "  --maxeval             Maximum number of function evaluations in VQE optimization (default 100).\n"
+              << "  --maxeval             Maximum optimizer objective calls per VQE optimization, and per ADAPT inner optimization (default 100).\n"
               << "  --maxtime             Maximum VQE optimizer time (seconds).\n"
-              << "  --spsa                Enable SPSA gradient estimation (2 evals) instead of finite differences (2N evals, N+1 with --forward-diff).\n"
+              << "  --spsa                Estimate gradients by SPSA (3 energy evaluations per gradient) instead of finite differences.\n"
               << "  --init-params         [For VQE only] Initial parameters: a single value (repeat for all) or a file with comma-separated values.\n"
               << "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt.\n"
               << "OPTIONAL (ADAPT-VQE)\n"
               << "  --adapt               Enable ADAPT-VQE instead of standard VQE.\n"
-              << "  -ag, --adapt-gradtol  Operator Gradient norm tolerance (Default 1e-3).\n"
+              << "  -ag, --adapt-gradtol  Stop ADAPT when the largest absolute operator gradient is below this (default 1e-3).\n"
               << "  --adapt-grad-step     Central-difference step for ADAPT operator gradients (default 1e-4).\n"
               << "  -af, --adapt-fvaltol  Energy change tolerance (default disabled).\n"
               << "  -am, --adapt-maxeval  Maximum ADAPT iterations (default 50).\n"
               << "  -ak, --adapt-batch-k  Maximum operators appended per ADAPT iteration (default 1).\n"
               << "  -at, --adapt-tau      Gradient threshold fraction for batched selection (default 1.0).\n"
               << "  -as, --adapt-save     Save parameters every iteration to {hamiltonian_path}-adapt_params.txt.\n"
+              << "  --adapt-log-memory    Print the peak resident memory (RSS) at the start of each ADAPT iteration.\n"
               << "  -al, --adapt-load     Load ADAPT-VQE state from file to resume optimization.\n"
               << "SIMULATOR OPTIONS\n"
               << "  --num_threads         Specify number of threads (ignored in current backend).\n"
@@ -715,6 +716,11 @@ namespace
       if (arg == "-as" || arg == "--adapt-save")
       {
         config.options.adapt_save_params = true;
+        continue;
+      }
+      if (arg == "--adapt-log-memory")
+      {
+        config.options.adapt_log_memory = true;
         continue;
       }
       if (arg == "-al" || arg == "--adapt-load")
