@@ -593,4 +593,4 @@ The default orbital ordering is XACC/Qiskit. For H4 example, the spin orbital or
  α       β
 ```
 
-That is, `2^ 0` represents $t^{2}_0$ or a single excitation from spin-orbital 0 (spatial 0, alpha) to spin-orbital 2 (spatial 2, alpha). And similarly, `6^ 3^ 4 1` represents $t^{6 3}_{4 1}$ or a double excitation from spin-orbitals 4 (spatial 0, beta) and 1 (spatial 1, alpha) to 6 (spatial 2, beta) and 3 (spatial 3, alpha).
+That is, `2^ 0` represents $t^{2}_0$ or a single excitation from spin-orbital 0 (spatial 0, alpha) to spin-orbital 2 (spatial 2, alpha). And similarly, `2^ 3^ 1 0` represents $t^{2 3}_{0 1}$ or a double excitation from spin-orbitals 0 (spatial 0, alpha) and 1 (spatial 1, alpha) to 2 (spatial 2, alpha) and 3 (spatial 3, alpha).

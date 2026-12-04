@@ -1004,14 +1004,16 @@ struct MpiGuard
           }
           catch (const std::runtime_error &ex)
           {
-            // NLopt returns NLOPT_FAILURE without a message when an algorithm stops outside its
-            // convergence tests. LD_LBFGS does so when its line search cannot lower the energy
-            // along the forward-difference gradient, whose O(gradient_step) error exceeds the
-            // true gradient near a minimum. The parameters then hold the last iterate that the
-            // line search accepted, and ADAPT continues from them. An exception from the
-            // objective arrives as NLOPT_FORCED_STOP, and setup errors carry a message; both
-            // still abort the run.
-            if (opt.last_optimize_result() != nlopt::FAILURE || opt.get_errmsg() != nullptr)
+            // LD_LBFGS returns NLOPT_FAILURE without a message when its line search cannot
+            // lower the energy along the forward-difference gradient, whose O(gradient_step)
+            // error exceeds the true gradient near a minimum. The parameters then hold the
+            // last iterate that the line search accepted, and ADAPT continues from them.
+            // Other algorithms can return the same status without a usable point (GD_STOGO
+            // with a small evaluation budget leaves the new parameter at its start), so they
+            // abort before the checkpoint is written. An exception from the objective arrives
+            // as NLOPT_FORCED_STOP, and setup errors carry a message; both abort as well.
+            if (options.adapt_optimizer != nlopt::LD_LBFGS ||
+                opt.last_optimize_result() != nlopt::FAILURE || opt.get_errmsg() != nullptr)
             {
               throw;
             }
@@ -1051,10 +1053,6 @@ struct MpiGuard
       ++total_energy_evals;
 
       result.energy = optimized_energy;
-      if (status > 0)
-      {
-        result.converged = true;
-      }
 
       auto iteration_end = std::chrono::steady_clock::now();  // MZ: timer end
       std::chrono::duration<double> iteration_duration = iteration_end - iteration_start;
@@ -1117,6 +1115,10 @@ struct MpiGuard
       previous_energy = optimized_energy;
     }
 
+    // ADAPT has converged when its own stopping rule fired: the largest operator gradient
+    // fell below adapt_gradient_tolerance or the energy change below adapt_energy_tolerance.
+    // Reaching adapt_max_iterations is not convergence, whatever the inner solves returned.
+    result.converged = converged;
     if (!converged)
     {
       backend.reset();
