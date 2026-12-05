@@ -1,9 +1,14 @@
 #include "execution/adapt_runner.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
 #include <fstream>
+#include <optional>
+#include <type_traits>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -247,11 +252,7 @@ struct MpiGuard
                                const std::vector<std::size_t> &selected_indices,
                                double energy)
     {
-      if (!out.is_open())
-      {
-        return;
-      }
-      out << std::setprecision(16);
+      out << std::setprecision(std::numeric_limits<double>::max_digits10);
       out << std::endl;
       out << "# Iteration " << iteration << std::endl;
       out << "# Energy: " << energy << std::endl;
@@ -277,172 +278,150 @@ struct MpiGuard
 
     struct adapt_state
     {
+      std::uintmax_t complete_bytes = 0;
       std::string pool_name;
       std::size_t symmetry_level = 0;
       std::size_t iteration = 0;
       double energy = 0.0;
       std::vector<std::size_t> operator_indices;
       std::vector<double> parameters;
-      std::vector<std::string> operator_labels;
     };
 
-    bool load_adapt_state(const std::string &filename, adapt_state &state, std::string &error)
+    struct incomplete_tail
     {
-      std::ifstream file(filename);
-      if (!file.is_open())
-      {
-        error = "Could not open file: " + filename;
-        return false;
-      }
+      std::uintmax_t valid_bytes;
+      std::uintmax_t file_bytes;
+    };
 
+    template<class Number>
+    Number checkpoint_number(const std::string &text, const char *field)
+    {
+      std::istringstream input(text);
+      input >> std::ws;
+      Number value;
+      if ((std::is_unsigned_v<Number> && input.peek() == '-') || !(input >> value) ||
+          !std::isfinite(value) || !(input >> std::ws).eof())
+        throw std::runtime_error(std::string("Invalid ") + field + " in ADAPT checkpoint");
+      return value;
+    }
+
+    adapt_state load_adapt_state(const std::string &filename, std::optional<incomplete_tail> &tail)
+    {
+      std::ifstream file(filename, std::ios::binary);
+      if (!file) throw std::runtime_error("Could not open ADAPT checkpoint: " + filename);
+      std::string pool;
+      std::optional<std::size_t> symmetry, declared_count;
+      bool has_energy = false, has_indices = false;
+      std::optional<adapt_state> pending, completed;
+      std::uintmax_t last_complete_end = 0, line_end = 0;
+      auto complete = [&]() {
+        return pending && has_energy && has_indices && declared_count &&
+               pending->operator_indices.size() == *declared_count && pending->parameters.size() == *declared_count;
+      };
+      auto commit = [&](std::uintmax_t end) {
+        if (!complete()) throw std::runtime_error("Incomplete delimited iteration in ADAPT checkpoint: " + filename);
+        completed = std::move(*pending);
+        pending.reset();
+        last_complete_end = end;
+      };
+
+      bool unterminated_line = false;
       std::string line;
-      adapt_state latest_state;
-      bool found_pool = false;
-      bool found_symmetry = false;
-      bool in_iteration = false;
-
       while (std::getline(file, line))
       {
-        // Skip empty lines
-        if (line.empty()) {
-          if (in_iteration) {
-            // End of iteration block, save this as latest state
-            state = latest_state;
-            in_iteration = false;
-          }
+        const auto line_start = line_end;
+        line_end += line.size();
+        // A numeric prefix can itself be a valid number. Only consume a line
+        // after its newline has reached disk, even if every declared value fits.
+        if (file.eof()) { unterminated_line = true; break; }
+        ++line_end;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty())
+        {
+          if (pending) commit(line_end);
           continue;
         }
-
-        // Parse header info
-        if (line.find("# Pool: ") == 0)
+        if (line.rfind("# Pool: ", 0) == 0 && !pending)
+          pool = line.substr(8);
+        else if (line.rfind("# Symmetry level: ", 0) == 0 && !pending)
+          symmetry = checkpoint_number<std::size_t>(line.substr(18), "symmetry level");
+        else if (line.rfind("# Iteration ", 0) == 0)
         {
-          latest_state.pool_name = line.substr(8);
-          found_pool = true;
-          continue;
+          if (pending) commit(line_start);
+          if (pool.empty() || !symmetry) throw std::runtime_error("Missing pool or symmetry level in ADAPT checkpoint");
+          pending.emplace();
+          pending->pool_name = pool;
+          pending->symmetry_level = *symmetry;
+          pending->iteration = checkpoint_number<std::size_t>(line.substr(12), "iteration number");
+          if (pending->iteration == 0) throw std::runtime_error("ADAPT checkpoint iteration must be positive");
+          declared_count.reset();
+          has_energy = has_indices = false;
         }
-
-        if (line.find("# Symmetry level: ") == 0)
+        else if (pending && line.rfind("# Energy: ", 0) == 0 && !has_energy)
         {
-          try {
-            latest_state.symmetry_level = std::stoull(line.substr(18));
-            found_symmetry = true;
-          } catch (...) {
-            error = "Invalid symmetry level in file";
-            return false;
-          }
-          continue;
+          pending->energy = checkpoint_number<double>(line.substr(10), "energy");
+          has_energy = true;
         }
-
-        // Parse iteration block
-        if (line.find("# Iteration ") == 0)
+        else if (pending && line.rfind("# Number of parameters: ", 0) == 0 && !declared_count)
+          declared_count = checkpoint_number<std::size_t>(line.substr(24), "parameter count");
+        else if (pending && line.rfind("# Operator indices: ", 0) == 0 && !has_indices)
         {
-          in_iteration = true;
-          latest_state.operator_indices.clear();
-          latest_state.parameters.clear();
-          latest_state.operator_labels.clear();
-          try {
-            latest_state.iteration = std::stoull(line.substr(12));
-          } catch (...) {
-            error = "Invalid iteration number in file";
-            return false;
-          }
-          continue;
-        }
-
-        if (line.find("# Energy: ") == 0)
-        {
-          try {
-            latest_state.energy = std::stod(line.substr(10));
-          } catch (...) {
-            error = "Invalid energy value in file";
-            return false;
-          }
-          continue;
-        }
-
-        if (line.find("# Operator indices: ") == 0)
-        {
-          std::string indices_str = line.substr(20);
-          std::istringstream iss(indices_str);
+          std::string indices = line.substr(20);
+          if (!indices.empty() && indices.back() == ',') throw std::runtime_error("Missing ADAPT operator index");
+          std::istringstream stream(indices);
           std::string token;
-          while (std::getline(iss, token, ','))
-          {
-            // Trim whitespace
-            token.erase(0, token.find_first_not_of(" \t"));
-            token.erase(token.find_last_not_of(" \t") + 1);
-            try {
-              latest_state.operator_indices.push_back(std::stoull(token));
-            } catch (...) {
-              error = "Invalid operator index in file";
-              return false;
-            }
-          }
-          continue;
+          while (std::getline(stream, token, ','))
+            pending->operator_indices.push_back(checkpoint_number<std::size_t>(token, "operator index"));
+          has_indices = true;
         }
-
-        // Parse parameter lines (format: "# label::value")
-        if (line.find("::") != std::string::npos)
-        {
-          std::size_t pos = line.find("::");
-          std::string label_part = line.substr(0, pos);
-          std::string value_part = line.substr(pos + 2);
-
-          // Extract label (remove "# " prefix if present)
-          std::string label;
-          if (label_part.size() > 2 && label_part[0] == '#' && label_part[1] == ' ')
-          {
-            label = label_part.substr(2);
-          }
-
-          try {
-            double value = std::stod(value_part);
-            latest_state.parameters.push_back(value);
-            if (!label.empty())
-            {
-              latest_state.operator_labels.push_back(label);
-            }
-          } catch (...) {
-            error = "Invalid parameter value in file";
-            return false;
-          }
-          continue;
-        }
+        else if (pending && line.find("::") != std::string::npos)
+          pending->parameters.push_back(checkpoint_number<double>(line.substr(line.find("::") + 2), "parameter"));
+        else if (pending || completed || line.front() != '#' || line.find("::") != std::string::npos ||
+                 line.rfind("# Energy:", 0) == 0 || line.rfind("# Number of parameters:", 0) == 0 ||
+                 line.rfind("# Operator indices:", 0) == 0)
+          throw std::runtime_error("Unexpected line in ADAPT checkpoint: " + line);
+        if (pending && declared_count &&
+            (pending->parameters.size() > *declared_count ||
+             (has_indices && pending->operator_indices.size() != *declared_count)))
+          throw std::runtime_error("ADAPT checkpoint counts disagree with the declared parameter count");
       }
+      if (!file.eof() || file.bad()) throw std::runtime_error("Could not read ADAPT checkpoint: " + filename);
+      if (!unterminated_line && complete()) commit(line_end);
+      if (!completed) throw std::runtime_error("No complete iteration in ADAPT checkpoint: " + filename);
+      if (pending || unterminated_line)
+        tail = incomplete_tail{last_complete_end, line_end};
+      completed->complete_bytes = last_complete_end;
+      return std::move(*completed);
+    }
 
-      // Save final iteration if we were in one
-      if (in_iteration)
+    bool matches_checkpoint_prefix(const std::string &source, const std::string &destination,
+                                   std::uintmax_t bytes)
+    {
+      std::ifstream backup(source, std::ios::binary), output(destination, std::ios::binary);
+      std::array<char, 8192> backup_chunk, output_chunk;
+      while (bytes > 0)
       {
-        state = latest_state;
+        const auto n = std::min<std::uintmax_t>(bytes, backup_chunk.size());
+        if (!backup.read(backup_chunk.data(), n) || !output.read(output_chunk.data(), n) ||
+            !std::equal(backup_chunk.begin(), backup_chunk.begin() + n, output_chunk.begin()))
+          return false;
+        bytes -= n;
       }
-
-      if (!found_pool)
-      {
-        error = "File does not contain pool name";
-        return false;
-      }
-
-      if (!found_symmetry)
-      {
-        error = "File does not contain symmetry level";
-        return false;
-      }
-
-      if (state.iteration == 0)
-      {
-        error = "No valid iteration found in file";
-        return false;
-      }
-
       return true;
     }
 
-    // Helper function to check if optimizer needs gradients based on algorithm name
-    inline bool optimizer_needs_gradient(nlopt::algorithm algo)
+    void propagate_root_error(std::string error)
     {
-      const std::string name = nlopt_algorithm_name(static_cast<nlopt_algorithm>(algo));
-      // Check if algorithm name contains "derivative" (not "no-derivative")
-      // Naming: NLOPT_{G/L}{D/N}_* where D=derivative-based, N=no-derivative
-      return (name.find("derivative-based") != std::string::npos);
+#ifdef VQE_ENABLE_MPI
+      int length = static_cast<int>(error.size());
+      MPI_Bcast(&length, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      if (length > 0)
+      {
+        error.resize(length);
+        MPI_Bcast(error.data(), length, MPI_CHAR, 0, MPI_COMM_WORLD);
+      }
+#endif
+      if (!error.empty()) throw std::runtime_error(error);
     }
 
     template <typename Backend>
@@ -452,10 +431,10 @@ struct MpiGuard
       Backend *backend = nullptr;
       const std::vector<pauli_term> *terms = nullptr;
       std::size_t *eval_count = nullptr;
-      bool compute_gradient = false;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
-      double gradient_step = 1e-5;     // Forward-difference step size
+      double gradient_step = 1e-5;     // Finite-difference step h
+      bool central_difference = true;  // x+-h (O(h^2) error) when true, x+h (O(h) error) when false
     };
 
     template <typename Backend>
@@ -485,8 +464,11 @@ struct MpiGuard
         throw std::runtime_error("Non-finite energy value: " + std::to_string(energy));
       }
 
-      // Compute gradients if needed (for derivative-based optimizers like LD_LBFGS)
-      if (ctx->compute_gradient && !grad.empty())
+      // NLopt passes a non-empty `grad` only when the algorithm uses the gradient at
+      // this point. Leave `grad` untouched otherwise: NLopt's C++ wrapper reuses that
+      // empty vector, and filling it would make every later call compute an unused
+      // finite-difference gradient.
+      if (!grad.empty())
       {
         if (ctx->use_spsa_gradient && ctx->rng != nullptr)
         {
@@ -546,7 +528,6 @@ struct MpiGuard
           {
             const double x_original = x[i];
 
-            // Forward difference: grad[i] = [E(x + ε) - E(x)] / ε
             circuit_ref.set_parameter(i, x_original + epsilon);
             ctx->backend->reset();
             ctx->backend->apply(circuit_ref);
@@ -555,18 +536,32 @@ struct MpiGuard
 
             if (!std::isfinite(energy_plus))
             {
-              throw std::runtime_error("Non-finite energy_plus at param " + std::to_string(i));
+              throw std::runtime_error("Non-finite energy at displaced parameter " + std::to_string(i));
             }
 
-            grad[i] = (energy_plus - energy) / epsilon;
-            // std::cout << ">>>>>>>>>> DEBUG: grad[" << i << "] = " << grad[i] << std::endl;
+            if (ctx->central_difference)
+            {
+              // [E(x + h) - E(x - h)] / 2h. Its O(h^2) error stays below the true gradient
+              // near a minimum, where the O(h) forward error can stall LD_LBFGS's line search.
+              circuit_ref.set_parameter(i, x_original - epsilon);
+              ctx->backend->reset();
+              ctx->backend->apply(circuit_ref);
+              const double energy_minus = ctx->backend->expectation(*ctx->terms).real();
+              ++(*ctx->eval_count);
+              if (!std::isfinite(energy_minus))
+              {
+                throw std::runtime_error("Non-finite energy at displaced parameter " + std::to_string(i));
+              }
+              grad[i] = (energy_plus - energy_minus) / (2.0 * epsilon);
+            }
+            else
+            {
+              // [E(x + h) - E(x)] / h, one evaluation per parameter instead of two.
+              grad[i] = (energy_plus - energy) / epsilon;
+            }
             circuit_ref.set_parameter(i, x_original);
           }
         }
-      }
-      else
-      {
-        grad.assign(x.size(), 0.0);
       }
 
       return energy;
@@ -617,9 +612,10 @@ struct MpiGuard
                               const vqe_options &options,
                               const std::string &hamiltonian_path)
   {
+    int world_rank = 0;
 #ifdef VQE_ENABLE_MPI
 	MpiGuard guard;
-	int world_rank = 0, world_size = 1;
+	int world_size = 1;
 	MPI_Comm_rank(MPI_COMM_WORLD, &world_rank);
 	MPI_Comm_size(MPI_COMM_WORLD, &world_size);
 #endif
@@ -631,7 +627,6 @@ struct MpiGuard
     const double reference_energy = compute_energy(backend, pauli_terms);
     result.initial_energy = reference_energy;
     result.energy = reference_energy;
-    const bool needs_grad = optimizer_needs_gradient(options.adapt_optimizer);
 
     // Honor --seed for reproducibility.
     const unsigned rng_seed = options.random_seed.has_value() ? *options.random_seed
@@ -640,14 +635,14 @@ struct MpiGuard
 
     // Load state from file if requested
     std::size_t start_iteration = 0;
+    std::uintmax_t restart_end = 0;
+    std::optional<incomplete_tail> tail;
     if (!options.adapt_load_state_file.empty())
     {
-      adapt_state loaded_state;
-      std::string load_error;
-      if (!load_adapt_state(options.adapt_load_state_file, loaded_state, load_error))
-      {
-        throw std::runtime_error("Failed to load ADAPT state: " + load_error);
-      }
+      auto loaded_state = load_adapt_state(options.adapt_load_state_file, tail);
+      if (tail)
+        std::cerr << "[adapt] Incomplete checkpoint tail. Resuming from complete iteration "
+                  << loaded_state.iteration << " in " << options.adapt_load_state_file << '\n';
 
       // Validate loaded state matches current configuration
       if (loaded_state.symmetry_level != ansatz.symmetry_level())
@@ -658,6 +653,8 @@ struct MpiGuard
       }
 
       // Rebuild circuit with loaded operators
+      if (loaded_state.pool_name != ansatz.pool_name())
+        throw std::runtime_error("ADAPT checkpoint pool differs from the selected operator pool");
       ansatz.reset_circuit();
       for (std::size_t idx : loaded_state.operator_indices)
       {
@@ -683,6 +680,8 @@ struct MpiGuard
       }
 
       start_iteration = loaded_state.iteration;
+      result.iterations = start_iteration;
+      restart_end = loaded_state.complete_bytes;
       result.initial_energy = loaded_state.energy;
       result.energy = loaded_state.energy;
 
@@ -697,31 +696,51 @@ struct MpiGuard
     }
 
     std::ofstream param_file;
+    const std::string output_filename = hamiltonian_path + "-adapt_params.txt";
+    auto checkpoint_io = [&](auto write) {
+      std::string error;
+      if (world_rank == 0)
+      {
+        try
+        {
+          write();
+        }
+        catch (const std::exception &ex)
+        {
+          error = "Cannot save ADAPT checkpoint " + output_filename + ": " + ex.what();
+        }
+      }
+      propagate_root_error(error);
+    };
     if (options.adapt_save_params)
     {
-#ifdef VQE_ENABLE_MPI
-      // Only rank 0 should write to file in MPI mode
-      if (world_rank == 0)
-#endif
-      {
-        std::string output_filename = hamiltonian_path + "-adapt_params.txt";
-        // If resuming, append to existing file
-        if (start_iteration > 0)
+      checkpoint_io([&] {
+        param_file.exceptions(std::ios::failbit | std::ios::badbit);
+        param_file.open(output_filename, start_iteration ? std::ios::app | std::ios::ate : std::ios::out);
+        const auto output_size = static_cast<std::uintmax_t>(param_file.tellp());
+        if (start_iteration && std::filesystem::equivalent(output_filename, options.adapt_load_state_file))
         {
-          param_file.open(output_filename, std::ios::app);
+          if (output_size < restart_end || (tail && output_size != tail->file_bytes))
+            throw std::runtime_error("ADAPT checkpoint changed after recovery. Reopen it before saving");
+        }
+        else if (output_size == 0)
+        {
+          tail.reset();
+          param_file << "# ADAPT-VQE Parameters for " << hamiltonian_path << std::endl;
+          param_file << "# Pool: " << ansatz.pool_name() << std::endl;
+          param_file << "# Symmetry level: " << ansatz.symmetry_level() << std::endl;
+          param_file << std::endl;
         }
         else
         {
-          param_file.open(output_filename);
-          if (param_file.is_open())
-          {
-            param_file << "# ADAPT-VQE Parameters for " << hamiltonian_path << std::endl;
-            param_file << "# Pool: " << ansatz.pool_name() << std::endl;
-            param_file << "# Symmetry level: " << ansatz.symmetry_level() << std::endl;
-            param_file << std::endl;
-          }
+          if (output_size < restart_end ||
+              !matches_checkpoint_prefix(options.adapt_load_state_file, output_filename, restart_end))
+            throw std::runtime_error("Destination history differs from the backup. Move the destination aside before resuming.");
+          tail.reset();
+          if (output_size > restart_end)
+            tail = incomplete_tail{restart_end, output_size};
         }
-      }
+      });
     }
 
     if (options.verbose)
@@ -738,28 +757,20 @@ struct MpiGuard
                 << " ||θ||₂=" << format_double(stats.l2_norm, 6) << std::endl;
       std::cout << "Running ADAPT-VQE..." << std::endl;
       std::cout << " Iter   Objective Value     # Evals  Grad Norm    Time   |  #1q Gates  #2q Gates  |  Selected Operator(s)\n" << std::endl;
+      std::cout << " (Objective Value: after the inner optimization. Grad Norm: pool gradient norm at the start of the iteration, which selected its operators.)\n" << std::endl;
       std::cout << "-----------------------------------------------------------------------------------------------------------------------\n" << std::endl;
     }
 
     const auto &pool_components = ansatz.pool_operator_components();
     const auto pool_size = pool_components.size();
     const auto &pool_excitations = ansatz.pool_excitations();
-    std::vector<bool> selected(pool_size, false);
 
-    // Mark already selected operators if resuming
-    if (start_iteration > 0)
-    {
-      for (std::size_t idx : ansatz.selected_indices())
-      {
-        if (idx < pool_size)
-        {
-          selected[idx] = true;
-        }
-      }
-    }
-
-    std::size_t total_energy_evals = 0; // MZ: I think what supposed to be printed is mistaken during the code re-organization
+    // Energy evaluations, each counted once: the reference energy above and the work of rank 0
+    // here. Operator gradients are split across MPI ranks, so they are counted per rank in
+    // gradient_energy_evals and summed over the ranks at the end.
+    std::size_t total_energy_evals = 1; // MZ: I think what supposed to be printed is mistaken during the code re-organization
                                            // It was the number of optimizaton in each ADAPT round, not how many circuit evaluations
+    std::size_t gradient_energy_evals = 0;
     bool converged = false;
     double previous_energy = (start_iteration > 0) ? result.energy : reference_energy;
 
@@ -789,10 +800,9 @@ struct MpiGuard
       for (std::size_t idx = 0; idx < pool_size; ++idx)
 #endif
       {
-        if (selected[idx])
-        {
-          continue;
-        }
+        // Every pool operator is a candidate in every iteration, including those already in
+        // the ansatz, which ADAPT may append again (Grimsley et al., Nat. Commun. 10, 3007
+        // (2019), doi:10.1038/s41467-019-10988-2, algorithm steps 5 and 7).
         scratch_plus.copy_state_from(backend);
         for (const auto &component : pool_components[idx])
         {
@@ -800,7 +810,7 @@ struct MpiGuard
                               options.adapt_gradient_step * component.parameter_scale);
         }
         const double energy_plus = compute_energy(scratch_plus, pauli_terms);
-        ++total_energy_evals;
+        ++gradient_energy_evals;
 
 
         scratch_minus.copy_state_from(backend);
@@ -810,7 +820,7 @@ struct MpiGuard
                               -1.0 * options.adapt_gradient_step * component.parameter_scale);
         }
         const double energy_minus = compute_energy(scratch_minus, pauli_terms);
-        ++total_energy_evals;
+        ++gradient_energy_evals;
 
         const double gradient = (energy_plus - energy_minus) / (2.0 * options.adapt_gradient_step);
         const double magnitude = std::abs(gradient);
@@ -836,7 +846,17 @@ struct MpiGuard
       MPI_Allreduce(MPI_IN_PLACE, gradient_magnitudes.data(), gradient_count, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
 #endif
 
-      if (max_gradient < options.adapt_gradient_tolerance)
+      // ADAPT stops when the L2 norm of the gradient vector over the whole pool falls below
+      // the tolerance (Grimsley et al. 2019, algorithm step 6). A zero vector stops it for
+      // any tolerance, because no operator would lower the energy.
+      double gradient_norm = 0.0;
+      for (const double magnitude : gradient_magnitudes)
+      {
+        gradient_norm += magnitude * magnitude;
+      }
+      gradient_norm = std::sqrt(gradient_norm);
+
+      if (gradient_norm < options.adapt_gradient_tolerance || gradient_norm == 0.0)
       {
         auto iteration_end = std::chrono::steady_clock::now();  // MZ: timer end
         std::chrono::duration<double> iteration_duration = iteration_end - iteration_start;
@@ -845,29 +865,26 @@ struct MpiGuard
 
         converged = true;
         result.energy = base_energy;
-        result.iterations = iter;
         if (options.verbose)
         {
           std::ostringstream oss;
           oss << std::setw(4) << iter+1 << "  "
               << std::setw(20) << std::fixed << std::setprecision(12) << base_energy << "  "
               << std::setw(7) << 0 << "  "
-              << std::scientific << std::setprecision(3) << max_gradient
+              << std::scientific << std::setprecision(3) << gradient_norm
               << std::setw(9) << time_str << "  |  converged\n";
           std::cout << oss.str();
         }
         break;
       }
 
+      // Append the operators with the largest gradients, at most adapt_batch_max_operators
+      // distinct ones per iteration, each with a gradient of at least tau times the largest.
       const double batch_threshold = options.adapt_batch_tau * max_gradient;
       std::vector<std::pair<std::size_t, double>> candidate_ops;
       candidate_ops.reserve(pool_size);
       for (std::size_t idx = 0; idx < pool_size; ++idx)
       {
-        if (selected[idx])
-        {
-          continue;
-        }
         const double magnitude = gradient_magnitudes[idx];
         if (magnitude >= batch_threshold && magnitude > 0.0)
         {
@@ -888,7 +905,6 @@ struct MpiGuard
       {
         const std::size_t idx = entry.first;
         ansatz.add_operator(idx, 0.0);
-        selected[idx] = true;
         selected_batch_indices.push_back(idx);
       }
 
@@ -913,6 +929,9 @@ struct MpiGuard
 
       auto &circ = ansatz.mutable_circuit();
       auto current_params = circ.parameters();
+      // Amplitudes carried over from the previous iteration, zero for the operators just
+      // appended. They prepare the same state as the previous iteration did.
+      const std::vector<double> carried_params = current_params;
       if (options.adapt_initial_parameters.size() == current_params.size())
       {
         current_params = options.adapt_initial_parameters;
@@ -921,52 +940,9 @@ struct MpiGuard
           circ.set_parameter(i, current_params[i]);
         }
       }
-      double min_value = 0.0;
       int num_evals = 0;
-      nlopt::result status = nlopt::FAILURE;
 #ifdef VQE_ENABLE_MPI
-      int opt_failed = 0;
       std::string opt_error;
-      auto sync_opt_result = [&]()
-      {
-        MPI_Bcast(&opt_failed, 1, MPI_INT, 0, MPI_COMM_WORLD);
-
-        int error_len = (world_rank == 0) ? static_cast<int>(opt_error.size()) : 0;
-        MPI_Bcast(&error_len, 1, MPI_INT, 0, MPI_COMM_WORLD);
-
-        std::string error_msg;
-        if (error_len > 0)
-        {
-          error_msg.resize(static_cast<std::size_t>(error_len));
-          if (world_rank == 0)
-          {
-            std::copy(opt_error.begin(), opt_error.end(), error_msg.begin());
-          }
-          MPI_Bcast(error_msg.data(), error_len, MPI_CHAR, 0, MPI_COMM_WORLD);
-        }
-
-        int status_code = (world_rank == 0) ? static_cast<int>(status) : 0;
-        MPI_Bcast(&status_code, 1, MPI_INT, 0, MPI_COMM_WORLD);
-        status = static_cast<nlopt::result>(status_code);
-
-        MPI_Bcast(&num_evals, 1, MPI_INT, 0, MPI_COMM_WORLD);
-        MPI_Bcast(&min_value, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-        if (!current_params.empty())
-        {
-          const int param_count = static_cast<int>(current_params.size());
-          MPI_Bcast(current_params.data(), param_count, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-        }
-
-        if (opt_failed != 0)
-        {
-          if (error_msg.empty())
-          {
-            error_msg = "NLopt optimization failed with unknown error";
-          }
-          throw std::runtime_error(error_msg);
-        }
-      };
-
       if (world_rank == 0)
 #endif
       {
@@ -1004,14 +980,14 @@ struct MpiGuard
           }
 
           objective_context<Backend> ctx{&circ, &backend, &pauli_terms, &total_energy_evals,
-                                          needs_grad, options.use_spsa_gradient, &rng,
-                                          options.gradient_step};
+                                          options.use_spsa_gradient, &rng,
+                                          options.gradient_step, options.central_difference};
           opt.set_min_objective(objective_function_impl<Backend>, &ctx);
 
           try
           {
-            status = opt.optimize(current_params, min_value);
-            num_evals = opt.get_numevals(); //MZ: number of optimization iterations is the iterative info to return
+            double min_value = 0.0;
+            opt.optimize(current_params, min_value);
           }
           catch (const nlopt::roundoff_limited &ex)
           {
@@ -1020,21 +996,39 @@ struct MpiGuard
             {
               std::cout << "[adapt][warning] NLopt roundoff limited: " << ex.what() << std::endl;
             }
-            num_evals = opt.get_numevals();
-            status = nlopt::ROUNDOFF_LIMITED;
           }
           catch (const nlopt::forced_stop &ex)
           {
             throw std::runtime_error(std::string("NLopt forced stop: ") + ex.what());
           }
+          catch (const std::runtime_error &ex)
+          {
+            // LD_LBFGS returns NLOPT_FAILURE without a message when its line search cannot
+            // lower the energy along the finite-difference gradient, whose error (O(h) for
+            // forward differences, O(h^2) for central) can exceed the true gradient near a
+            // minimum. The parameters then hold the last iterate that the line search
+            // accepted, and ADAPT continues from them.
+            // Other algorithms can return the same status without a usable point (GD_STOGO
+            // with a small evaluation budget leaves the new parameter at its start), so they
+            // abort before the checkpoint is written. An exception from the objective arrives
+            // as NLOPT_FORCED_STOP, and setup errors carry a message; both abort as well.
+            if (options.adapt_optimizer != nlopt::LD_LBFGS ||
+                opt.last_optimize_result() != nlopt::FAILURE || opt.get_errmsg() != nullptr)
+            {
+              throw;
+            }
+            if (options.verbose)
+            {
+              std::cout << "[adapt][warning] NLopt failure: " << ex.what() << std::endl;
+            }
+          }
+          num_evals = opt.get_numevals();
         }
         catch (const std::exception &ex)
         {
           const std::string message = std::string("NLopt optimization failed (iter=") + std::to_string(iter) +
-                                      ", params=" + std::to_string(current_params.size()) +
-                                      ", needs_grad=" + std::to_string(needs_grad) + "): " + ex.what();
+                                      ", params=" + std::to_string(current_params.size()) + "): " + ex.what();
 #ifdef VQE_ENABLE_MPI
-          opt_failed = 1;
           opt_error = message;
 #else
           throw std::runtime_error(message);
@@ -1043,7 +1037,13 @@ struct MpiGuard
       }
 
 #ifdef VQE_ENABLE_MPI
-      sync_opt_result();
+      propagate_root_error(opt_error);
+      MPI_Bcast(&num_evals, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      if (!current_params.empty())
+      {
+        const int param_count = static_cast<int>(current_params.size());
+        MPI_Bcast(current_params.data(), param_count, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+      }
 #endif
 
       for (std::size_t i = 0; i < current_params.size(); ++i)
@@ -1058,10 +1058,6 @@ struct MpiGuard
       ++total_energy_evals;
 
       result.energy = optimized_energy;
-      if (status > 0)
-      {
-        result.converged = true;
-      }
 
       auto iteration_end = std::chrono::steady_clock::now();  // MZ: timer end
       std::chrono::duration<double> iteration_duration = iteration_end - iteration_start;
@@ -1076,7 +1072,7 @@ struct MpiGuard
         row << std::setw(4) << iter+1 << "  ";
         row << std::fixed << std::setprecision(12) << std::setw(20) << optimized_energy << "  ";
         row << std::setw(7) << num_evals << "  ";
-        row << std::scientific << std::setprecision(3) << std::setw(8) << max_gradient << std::setw(9) << time_str << "  |  ";
+        row << std::scientific << std::setprecision(3) << std::setw(8) << gradient_norm << std::setw(9) << time_str << "  |  ";
         row << std::defaultfloat;
         row << std::setw(9) << counts.single_qubit << "  "
             << std::setw(9) << counts.two_qubit << "  |  "
@@ -1086,11 +1082,7 @@ struct MpiGuard
 
       if (options.adapt_save_params)
       {
-#ifdef VQE_ENABLE_MPI
-        // Only rank 0 should write to file in MPI mode
-        if (world_rank == 0)
-#endif
-        {
+        checkpoint_io([&] {
           std::vector<std::string> current_labels;
           for (auto idx : ansatz.selected_indices())
           {
@@ -1099,12 +1091,21 @@ struct MpiGuard
               current_labels.push_back(pool_excitations[idx].label);
             }
           }
+          if (tail)
+          {
+            if (std::filesystem::file_size(output_filename) != tail->file_bytes)
+              throw std::runtime_error("ADAPT checkpoint changed after recovery. Reopen it before saving");
+            std::filesystem::resize_file(output_filename, tail->valid_bytes);
+            tail.reset();
+          }
           save_adapt_parameters(param_file, iter + 1, current_params, current_labels,
                               ansatz.selected_indices(), optimized_energy);
-        }
+        });
       }
+      result.iterations = iter + 1;
 
-      if (options.adapt_energy_tolerance > 0.0 &&
+      // Unchanged amplitudes give zero energy change even when the pool gradient is large.
+      if (options.adapt_energy_tolerance > 0.0 && current_params != carried_params &&
           std::abs(previous_energy - optimized_energy) < options.adapt_energy_tolerance)
       {
         if (options.verbose)
@@ -1114,18 +1115,16 @@ struct MpiGuard
                     << " < tol=" << format_double(options.adapt_energy_tolerance, 6) << std::endl;
 
         }
-        result.iterations = iter + 1;
         converged = true;
         break;
       }
       previous_energy = optimized_energy;
-
-      if (iter + 1 == options.adapt_max_iterations)
-      {
-        result.iterations = iter + 1;
-      }
     }
 
+    // ADAPT has converged when its own stopping rule fired: the norm of the pool gradient
+    // vector fell below adapt_gradient_tolerance or the energy change below adapt_energy_tolerance.
+    // Reaching adapt_max_iterations is not convergence, whatever the inner solves returned.
+    result.converged = converged;
     if (!converged)
     {
       backend.reset();
@@ -1146,9 +1145,14 @@ struct MpiGuard
       result.selected_labels.push_back(pool_excitations[idx].label);
     }
 #ifdef VQE_ENABLE_MPI
-    MPI_Barrier(MPI_COMM_WORLD);
+    // Rank 0 ran the inner optimizations, so its count holds them. Every rank reports the total.
+    unsigned long long counts[2] = {total_energy_evals, gradient_energy_evals};
+    MPI_Bcast(&counts[0], 1, MPI_UNSIGNED_LONG_LONG, 0, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, &counts[1], 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
+    total_energy_evals = counts[0];
+    gradient_energy_evals = counts[1];
 #endif
-    result.energy_evaluations = total_energy_evals;
+    result.energy_evaluations = total_energy_evals + gradient_energy_evals;
     return result;
   }
 

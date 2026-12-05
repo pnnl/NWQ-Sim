@@ -61,8 +61,6 @@ namespace NWQSim
         }
 
     protected:
-        // Random draw shared by all threads of one M_GATE
-        ValType m_gate_rand = 0;
         void simulation_kernel(const std::vector<SVGate> &gates) override
         {
 #pragma omp parallel
@@ -273,18 +271,6 @@ namespace NWQSim
 
         void M_GATE(const IdxType qubit) override
         {
-            // Inside simulation_kernel every thread runs this: one thread
-            // reallocates the shared results buffer and draws the random
-            // number (all threads must agree on the outcome); the implicit
-            // barrier publishes both
-#pragma omp single
-            {
-                SAFE_FREE_HOST(results);
-                SAFE_ALOC_HOST(results, sizeof(IdxType));
-                memset(results, 0, sizeof(IdxType));
-                m_gate_rand = uni_dist(rng);
-            }
-            auto rand = m_gate_rand;
             IdxType mask = ((IdxType)1 << qubit);
 
 #pragma omp for schedule(auto)
@@ -307,8 +293,14 @@ namespace NWQSim
                 BARR;
             }
             ValType prob_of_one = m_real[0];
-            BARR;
-            if (rand < prob_of_one)
+            // The recorded outcome also selects the branch every worker normalizes.
+#pragma omp single
+            {
+                SAFE_FREE_HOST(results);
+                SAFE_ALOC_HOST(results, sizeof(IdxType));
+                results[0] = uni_dist(rng) < prob_of_one;
+            }
+            if (results[0])
             {
                 ValType normalize_factor = sqrt(prob_of_one);
 #pragma omp for schedule(auto)
@@ -344,9 +336,6 @@ namespace NWQSim
                     }
                 }
             }
-            BARR;
-#pragma omp single
-            results[0] = rand < prob_of_one ? 1 : 0;
         }
 
         //============== MA Gate (Measure all qubits in Pauli-Z) ================
@@ -372,14 +361,14 @@ namespace NWQSim
                     m_real[k + ((IdxType)1 << (d + 1)) - 1] = m_real[k + ((IdxType)1 << d) - 1] + m_real[k + ((IdxType)1 << (d + 1)) - 1];
                 BARR;
             }
-            if (omp_get_thread_num() == 0)
+            // Every worker must see the zero prefix before starting the downsweep.
+#pragma omp single
             {
                 ValType purity = fabs(m_real[n_size - 1]);
                 m_real[n_size - 1] = 0;
                 if (abs(purity - 1.0) > ERROR_BAR)
                     printf("MA: Purity Check fails with %lf\n", purity);
             }
-            BARR;
             for (IdxType d = n_qubits - 1; d >= 0; d--)
             {
 #pragma omp for schedule(auto)

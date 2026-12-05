@@ -289,10 +289,10 @@ command-line arguments:
 -  ``--sim <METHOD>``: Sets the simulation method. Available options:
 
    -  ``sv``: Statevector simulation.
-   -  ``dm``: Density Matrix simulation. When using ``dm``, the given
-      circuit must contain only IBM basis gates and 2-qubit gates that
-      are included in the device configuration file specified passed
-      with ``--device``.
+   -  ``dm``: Density-matrix simulation. For ideal simulation on a CPU,
+      use ``-b CPU --sim dm``. OpenMP and MPI support only ``sv``.
+      When using ``--device``, use the basis gates and two-qubit
+      connections supported by the calibration.
 
 -  ``--random_seed <INT>``: Sets the random seed for the simulation.
 

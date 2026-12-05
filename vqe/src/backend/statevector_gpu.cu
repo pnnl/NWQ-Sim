@@ -66,9 +66,9 @@ namespace vqe::backend
     __device__ __constant__ double kGateHImag[4] = {0.0, 0.0, 0.0, 0.0};
 
     __device__ __constant__ double kGateYForwardReal[4] = {0.5, 0.5, 0.5, -0.5};
-    __device__ __constant__ double kGateYForwardImag[4] = {-0.5, 0.5, -0.5, -0.5};
+    __device__ __constant__ double kGateYForwardImag[4] = {0.5, -0.5, 0.5, 0.5};
     __device__ __constant__ double kGateYBackwardReal[4] = {0.5, 0.5, 0.5, -0.5};
-    __device__ __constant__ double kGateYBackwardImag[4] = {0.5, 0.5, -0.5, 0.5};
+    __device__ __constant__ double kGateYBackwardImag[4] = {-0.5, -0.5, 0.5, -0.5};
 
     __device__ __constant__ double kGateCNOTReal[16] = {
         1.0, 0.0, 0.0, 0.0,
@@ -453,19 +453,13 @@ namespace vqe::backend
                 } 
 				else 
 				{
-                    // Y count is odd -> Phase is Imaginary (+/- i)
-                    // P|0> = i * S0 |1>
-                    // P|1> = -i * S0 |0> (Anti-symmetry for odd Ys)
-                    double term = s * S0; 
-                    // Op is: exp(-i theta P)
-                    // P|0> = i S0 |1>  => -i sin P|0> = -i sin (i S0 |1>) = sin S0 |1>
-                    // P|1> = -i S0 |0> => -i sin P|1> = -i sin (-i S0 |0>) = -sin S0 |0>
-                    // out0 = c*v0 + term*v1 (Real mixing)
-                    out0_r = c * v0_r + term * v1_r;
-                    out0_i = c * v0_i + term * v1_i;
-                    // out1 = c*v1 - term*v0
-                    out1_r = c * v1_r - term * v0_r;
-                    out1_i = c * v1_i - term * v0_i;
+                    // P|idx0> = i*S0|idx1> and P|idx1> = -i*S0|idx0>.
+                    // Multiplying P by -i*sin(angle/2) gives opposite real couplings.
+                    const double term = s * S0;
+                    out0_r = c * v0_r - term * v1_r;
+                    out0_i = c * v0_i - term * v1_i;
+                    out1_r = c * v1_r + term * v0_r;
+                    out1_i = c * v1_i + term * v0_i;
                 }
                 // Store
                 st.real[idx0] = out0_r; st.imag[idx0] = out0_i;
@@ -558,39 +552,11 @@ namespace vqe::backend
           const double a1_r = real[static_cast<std::size_t>(idx1)];
           const double a1_i = imag[static_cast<std::size_t>(idx1)];
 
-          double v0;
-          double v1;
-
-          if (odd_y)
-          {
-            v0 = -a1_i * a0_r + a0_i * a1_r;
-            v1 = -a0_i * a1_r + a1_i * a0_r;
-          }
-          else
-          {
-            v0 = a1_r * a0_r + a1_i * a0_i;
-            v1 = a1_r * a0_r + a0_i * a1_i;
-          }
-
-          v0 *= sign;
-          v1 *= sign;
-
-          double contrib = v0;
-          if ((__popcll(static_cast<unsigned long long>(idx0 & z_mask)) & 1) != 0)
-          {
-            contrib = -contrib;
-          }
-
-          if ((__popcll(static_cast<unsigned long long>(idx1 & z_mask)) & 1) != 0)
-          {
-            contrib -= v1;
-          }
-          else
-          {
-            contrib += v1;
-          }
-
-          accum += contrib;
+          // The pair contributes 2 Re(conj(a1) * i^y_count * (-1)^parity * a0).
+          const double overlap = odd_y ? a0_r * a1_i - a0_i * a1_r
+                                       : a0_r * a1_r + a0_i * a1_i;
+          const double pair = 2.0 * sign * overlap;
+          accum += (__popcll(static_cast<unsigned long long>(idx0 & z_mask)) & 1) ? -pair : pair;
         }
       }
 
@@ -891,7 +857,15 @@ namespace vqe::backend
 
       expectation_parameters *host_params = h_expectation_params_pinned;
       double2 *host_coeffs = h_expectation_coeffs_pinned;
-      if (!cached_expectation_valid || cached_expectation_terms != terms || cached_expectation_count != term_count)
+      bool same_terms = cached_expectation_valid && cached_expectation_count == term_count;
+      for (std::size_t i = 0; same_terms && i < term_count; ++i)
+      {
+        same_terms = host_params[i].x_mask == terms[i].x_mask &&
+                     host_params[i].z_mask == terms[i].z_mask &&
+                     host_coeffs[i].x == terms[i].coefficient.real() &&
+                     host_coeffs[i].y == terms[i].coefficient.imag();
+      }
+      if (!same_terms)
       {
         for (std::size_t idx = 0; idx < term_count; ++idx)
         {
@@ -934,7 +908,6 @@ namespace vqe::backend
         check_cuda(cudaMemcpyAsync(d_expectation_params, host_params, term_count * sizeof(expectation_parameters), cudaMemcpyHostToDevice, expectation_stream), "cudaMemcpyAsync expectation params");
         check_cuda(cudaMemcpyAsync(d_expectation_coeffs, host_coeffs, term_count * sizeof(double2), cudaMemcpyHostToDevice, expectation_stream), "cudaMemcpyAsync expectation coeffs");
 
-        cached_expectation_terms = terms;
         cached_expectation_count = term_count;
         cached_expectation_valid = true;
       }
@@ -995,7 +968,6 @@ namespace vqe::backend
     std::vector<sim_gate> fuse_chunk;
     std::vector<sim_gate> fused_buffer;
 
-    mutable const pauli_term *cached_expectation_terms = nullptr;
     mutable std::size_t cached_expectation_count = 0;
     mutable bool cached_expectation_valid = false;
   };

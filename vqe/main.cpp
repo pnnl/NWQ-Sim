@@ -116,37 +116,39 @@ namespace
               << "  -l, --list-backends   List available backends and exit.\n"
               << "REQUIRED\n"
               << "  -f, --hamiltonian     Path to the input Hamiltonian file (sum of Fermionic operators).\n"
-              << "  -p, -n, --nparticles  Number of electrons in molecule.\n"
+              << "  -p, -n, --nparticles  Number of electrons, even for the closed-shell UCCSD reference.\n"
               << "OPTIONAL (Hamiltonian, Ansatz and Backend)\n"
               << "  --xacc                Enable XACC/Qiskit indexing scheme (default).\n"
               << "  --ducc                Enable DUCC indexing scheme.\n"
-              << "  --sym, --symm         UCCSD symmetry level (0->none, 1->spin, 2->orbital, 3->full). Default to 3.\n"
+              << "  --sym, --symm         UCCSD symmetry level. 1 pairs singles and same-spin doubles with their spin-flipped copies, 2 and 3 (identical) also mixed-spin doubles, 0 none. Default to 3.\n"
               << "  -b, --backend         Simulation backend (CPU, NVGPU, AMDGPU). MPI parallelism is controlled by mpirun/srun. Default to CPU.\n"
-              << "  --seed                Random seed for reproducibility.\n"
+              << "  --seed                Seed for the random perturbations of SPSA gradients. It does not seed NLopt's stochastic algorithms.\n"
               << "OPTIONAL (Global Minimizer)\n"
               << "  -v, --verbose         Print additional progress information.\n"
-              << "  -o, --optimizer       NLopt optimizer (e.g. LN_COBYLA, LN_BOBYQA, LN_NEWUOA, LD_LBFGS).\n"
+              << "  -o, --optimizer       NLopt optimizer for VQE and ADAPT inner optimizations (defaults LN_COBYLA for VQE, LD_LBFGS for ADAPT).\n"
               << "  --opt-config          Path to JSON file with optimizer parameter overrides.\n"
               << "  -lb, --lbound         Optimizer lower bound (default -π).\n"
               << "  -ub, --ubound         Optimizer upper bound (default π).\n"
               << "  --reltol              Relative tolerance termination criterion.\n"
-              << "  --abstol              Absolute tolerance termination criterion (default 1e-6).\n"
-              << "  --grad-step           Forward-difference gradient step for derivative-based optimizers (VQE and ADAPT inner solves) (default 1e-5).\n"
+              << "  --abstol              Absolute tolerance termination criterion (default 1e-6 for VQE, none for ADAPT inner optimizations).\n"
+              << "  --grad-step           Finite-difference step h for VQE and ADAPT optimizer gradients (default 1e-5).\n"
+              << "  --forward-diff        Use forward differences at x+h (N+1 energy evaluations per gradient) instead of central differences at x+-h (2N+1).\n"
               << "  --stopval             Objective stop value.\n"
-              << "  --maxeval             Maximum number of function evaluations in VQE optimization (default 100).\n"
+              << "  --maxeval             Maximum optimizer objective calls per VQE optimization, and per ADAPT inner optimization (default 100).\n"
               << "  --maxtime             Maximum VQE optimizer time (seconds).\n"
-              << "  --spsa                Enable SPSA gradient estimation (2 evals) instead of forward difference (N+1 evals).\n"
-              << "  --init-params         [For VQE only] Initial parameters: single value (repeat for all) or file with comma-separated values.\n"
+              << "  --spsa                Estimate gradients by SPSA (3 energy evaluations per gradient) instead of finite differences.\n"
+              << "  --init-params         [For VQE only] Initial parameters: a single value (repeat for all) or a file with comma-separated values.\n"
               << "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt.\n"
               << "OPTIONAL (ADAPT-VQE)\n"
               << "  --adapt               Enable ADAPT-VQE instead of standard VQE.\n"
-              << "  -ag, --adapt-gradtol  Operator Gradient norm tolerance (Default 1e-3).\n"
+              << "  -ag, --adapt-gradtol  Stop ADAPT when the norm of the gradient vector over the operator pool is below this (default 1e-3).\n"
               << "  --adapt-grad-step     Central-difference step for ADAPT operator gradients (default 1e-4).\n"
-              << "  -af, --adapt-fvaltol  Energy change tolerance (default disabled).\n"
+              << "  -af, --adapt-fvaltol  Absolute energy change tolerance after an amplitude update (default disabled).\n"
               << "  -am, --adapt-maxeval  Maximum ADAPT iterations (default 50).\n"
               << "  -ak, --adapt-batch-k  Maximum operators appended per ADAPT iteration (default 1).\n"
               << "  -at, --adapt-tau      Gradient threshold fraction for batched selection (default 1.0).\n"
               << "  -as, --adapt-save     Save parameters every iteration to {hamiltonian_path}-adapt_params.txt.\n"
+              << "  --adapt-log-memory    Print the peak resident memory (RSS) at the start of each ADAPT iteration.\n"
               << "  -al, --adapt-load     Load ADAPT-VQE state from file to resume optimization.\n"
               << "SIMULATOR OPTIONS\n"
               << "  --num_threads         Specify number of threads (ignored in current backend).\n"
@@ -265,17 +267,13 @@ namespace
     // Try to parse as a single double value
     try
     {
-      double value = std::stod(input);
-      // It's a single value - repeat for all parameters
-      if (expected_size > 0)
+      std::size_t end;
+      const double value = std::stod(input, &end);
+      if (input.find_first_not_of(" \t\r\n", end) == std::string::npos)
       {
-        params.assign(expected_size, value);
+        params.assign(expected_size ? expected_size : 1, value);
+        return true;
       }
-      else
-      {
-        params.push_back(value);  // Will be repeated later when size is known
-      }
-      return true;
     }
     catch (...)
     {
@@ -562,6 +560,11 @@ namespace
         config.options.gradient_step = step;
         continue;
       }
+      if (arg == "--forward-diff")
+      {
+        config.options.central_difference = false;
+        continue;
+      }
       if (arg == "--maxeval")
       {
         if (i + 1 >= argc)
@@ -715,6 +718,11 @@ namespace
         config.options.adapt_save_params = true;
         continue;
       }
+      if (arg == "--adapt-log-memory")
+      {
+        config.options.adapt_log_memory = true;
+        continue;
+      }
       if (arg == "-al" || arg == "--adapt-load")
       {
         if (i + 1 >= argc)
@@ -793,8 +801,7 @@ namespace
   }
 
   void print_parameter_summary(const vqe::uccsd_ansatz &ansatz,
-                               const vqe::vqe_result &result,
-                               std::size_t trotter_steps)
+                               const vqe::vqe_result &result)
   {
     const auto &map = ansatz.excitation_parameter_map();
     auto labels = ordered_parameter_labels(ansatz);
@@ -810,27 +817,14 @@ namespace
     }
     std::cout << "Final parameters:" << std::endl;
     std::cout << std::setprecision(16);
-    for (std::size_t step = 0; step < std::max<std::size_t>(trotter_steps, 1); ++step)
+    for (const auto &label : labels)
     {
-      if (trotter_steps > 1)
+      const auto it = map.find(label);
+      if (it == map.end() || it->second >= result.parameters.size())
       {
-        std::cout << "  [Trotter step " << (step + 1) << "]" << std::endl;
+        continue;
       }
-      for (const auto &label : labels)
-      {
-        const auto it = map.find(label);
-        if (it == map.end())
-        {
-          continue;
-        }
-        const std::size_t base_index = it->second;
-        const std::size_t parameter_index = base_index + step * per_step;
-        if (parameter_index >= result.parameters.size())
-        {
-          continue;
-        }
-        std::cout << "    " << label << " :: " << result.parameters[parameter_index] << std::endl;
-      }
+      std::cout << "    " << label << " :: " << result.parameters[it->second] << std::endl;
     }
     std::cout << std::setprecision(6);
   }
@@ -881,7 +875,7 @@ namespace
         std::cout << " (SPSA gradient)";
       }
       std::cout << std::endl;
-      std::cout << "  Grad step (FD)        : " << opts.gradient_step << std::endl;
+      std::cout << "  Grad step (FD)        : " << opts.gradient_step << (opts.central_difference ? " (central)" : " (forward)") << std::endl;
       std::cout << "  Parameter bounds      : [" << opts.lower_bound << ", " << opts.upper_bound << "]" << std::endl;
       if (opts.max_evaluations > 0)
       {
@@ -973,7 +967,7 @@ namespace
     std::cout << "Circuit stats          : " << stats.total << " gates (" << stats.single_qubit << " 1q, "
               << stats.two_qubit << " 2q, " << stats.pauli_rotations << " Pauli rotations)" << std::endl;
 
-    print_parameter_summary(ansatz, result, opts.trotter_steps);
+    print_parameter_summary(ansatz, result);
 
     if (opts.verbose)
     {
@@ -996,7 +990,7 @@ namespace
     }
 
     // Save optimized parameters to file if requested
-    if (config.save_params)
+    if (config.save_params && result.converged)
     {
       std::string param_file_path = config.hamiltonian_path + "-vqe_params.txt";
       std::ofstream param_file(param_file_path);
@@ -1005,7 +999,7 @@ namespace
         for (std::size_t i = 0; i < result.parameters.size(); ++i)
         {
           if (i > 0) param_file << ", ";
-          param_file << std::setprecision(16) << result.parameters[i];
+          param_file << std::setprecision(std::numeric_limits<double>::max_digits10) << result.parameters[i];
         }
         param_file << std::endl;
         param_file.close();
@@ -1042,7 +1036,7 @@ namespace
       std::cout << "  OP Gradient tolerance : " << opts.adapt_gradient_tolerance << std::endl;
       std::cout << "  Batch size (K)        : " << opts.adapt_batch_max_operators << std::endl;
       std::cout << "  Batch threshold (tau) : " << opts.adapt_batch_tau << std::endl;
-      std::cout << "  VQE grad step (FD)    : " << opts.gradient_step << std::endl;
+      std::cout << "  VQE grad step (FD)    : " << opts.gradient_step << (opts.central_difference ? " (central)" : " (forward)") << std::endl;
       if (opts.adapt_energy_tolerance > 0.0)
       {
         std::cout << "  Energy tolerance      : " << opts.adapt_energy_tolerance << std::endl;
@@ -1091,7 +1085,7 @@ namespace
     std::cout << "Converged              : " << (result.converged ? "yes" : "no") << std::endl;
 
     std::cout << "\n[adapt] Optimization details:" << std::endl;
-    std::cout << "  Iterations executed   : " << result.iterations << std::endl;
+    std::cout << "  Iterations completed  : " << result.iterations << std::endl;
     std::cout << "  Energy evaluations    : " << result.energy_evaluations << std::endl;
     // std::cout << std::setprecision(16);
     // std::cout << "  Initial energy        : " << result.initial_energy << std::endl;

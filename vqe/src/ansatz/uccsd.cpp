@@ -81,29 +81,43 @@ namespace vqe
       return stream.str();
     }
 
+    // The label is the excitation operator T whose amplitude is the circuit
+    // parameter t, so the circuit applies exp(t (T - T^dagger)). The generator
+    // is built from F, the product of `ops` in stored order (annihilators,
+    // then creators), and hermitian_pauli_terms with append_pauli_generators
+    // applies exp(-t (F - F^dagger)). With one or two annihilators, F = -T
+    // when T lists the creators in stored order followed by the annihilators
+    // in reverse, e.g. a_i a_j a_a^dagger a_b^dagger = -a_a^dagger a_b^dagger a_j a_i.
     std::string excitation_label(const std::vector<fermion_operator> &ops, const molecular_environment &env)
     {
       std::string label;
-      bool first = true;
+      auto append = [&](const fermion_operator &op)
+      {
+        if (!label.empty())
+        {
+          label += ' ';
+        }
+        label += op_to_string(op, env);
+      };
       for (const auto &op : ops)
       {
-        const std::string token = op_to_string(op, env);
-        if (!first)
+        if (op.op == operator_kind::creation)
         {
-          label = " " + label;
+          append(op);
         }
-        else
+      }
+      for (auto it = ops.rbegin(); it != ops.rend(); ++it)
+      {
+        if (it->op == operator_kind::annihilation)
         {
-          first = false;
+          append(*it);
         }
-        label = token + label;
       }
       return label;
     }
 
     parameter_expression build_expression(const excitation_info &excitation,
-                                          const std::vector<std::size_t> &mapping,
-                                          std::size_t parameter_offset)
+                                          const std::vector<std::size_t> &mapping)
     {
       parameter_expression expr;
       expr.terms.reserve(excitation.symmetry_terms.size());
@@ -119,7 +133,7 @@ namespace vqe
         {
           throw std::runtime_error("symmetry references excitation without parameter");
         }
-        expr.terms.push_back(parameter_term{param_index + parameter_offset, entry.second});
+        expr.terms.push_back(parameter_term{param_index, entry.second});
       }
       return expr;
     }
@@ -166,8 +180,7 @@ namespace vqe
     }
 
     circuit_ = circuit(env_.total_qubits());
-    const std::size_t total_parameters = unique_parameters_ * std::max<std::size_t>(trotter_steps_, 1);
-    for (std::size_t idx = 0; idx < total_parameters; ++idx)
+    for (std::size_t idx = 0; idx < unique_parameters_; ++idx)
     {
       static_cast<void>(circuit_.add_parameter());
     }
@@ -386,10 +399,14 @@ namespace vqe
       return;
     }
 
+    // Every Trotter step applies each excitation with amplitude t/n, so the n steps
+    // approximate exp(sum_k t_k (T_k - T_k^dagger)) with an O(1/n) first-order Trotter
+    // error, and one parameter per excitation stays its amplitude t for any n. The
+    // product is exact when the generators commute, for example a single excitation.
     const std::size_t trotter = std::max<std::size_t>(trotter_steps_, 1);
+    const double step_scale = 2.0 / static_cast<double>(trotter);
     for (std::size_t step = 0; step < trotter; ++step)
     {
-      const std::size_t offset = step * unique_parameters_;
       for (std::size_t idx = 0; idx < excitations_.size(); ++idx)
       {
         const auto &excitation = excitations_[idx];
@@ -397,7 +414,7 @@ namespace vqe
         {
           continue;
         }
-        auto expr = build_expression(excitation, excitation_to_parameter_, offset);
+        auto expr = build_expression(excitation, excitation_to_parameter_);
         const auto &paulis = pauli_generators_[idx];
         bool used = false;
         for (const auto &term : paulis)
@@ -411,7 +428,7 @@ namespace vqe
           {
             continue;
           }
-          circuit_.add_pauli_rotation(term, expr, 2.0 * coeff);
+          circuit_.add_pauli_rotation(term, expr, step_scale * coeff);
           used = true;
         }
         (void)used;

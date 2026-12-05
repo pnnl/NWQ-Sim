@@ -69,7 +69,10 @@ namespace NWQSim
                 sv_real[0] = 1.;
             cpu_mem = sv_size_per_cpu * 4;
 
-            rng.seed(Config::RANDOM_SEED);
+            // The local probability intervals all classify the same random draw.
+            int seed = Config::RANDOM_SEED;
+            MPI_Bcast(&seed, 1, MPI_INT, 0, comm_global);
+            set_seed(seed);
 
             if (i_proc == 0 && Config::PRINT_SIM_TRACE)
                 printf("SVSIM MPI is initialized!\n");
@@ -171,7 +174,7 @@ namespace NWQSim
             IdxType n_gates = gates.size();
             assert(circuit->num_qubits() == n_qubits);
 
-            double *sim_times;
+            double *sim_times = nullptr;
             double sim_time;
             cpu_timer sim_timer;
 
@@ -196,7 +199,7 @@ namespace NWQSim
 
                 MPI_Barrier(MPI_COMM_WORLD);
                 MPI_Gather(&sim_time, 1, MPI_DOUBLE,
-                           &sim_times[i_proc], 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                           sim_times, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
                 if (i_proc == 0)
                 {
                     double avg_sim_time = 0;
@@ -1075,7 +1078,8 @@ namespace NWQSim
             BARR_MPI;
             MPI_Allreduce(&sum, &prob_of_one, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
             BARR_MPI;
-            if (rand < prob_of_one)
+            const bool measured_one = rand < prob_of_one;
+            if (measured_one)
             {
                 ValType factor = 1. / sqrt(prob_of_one);
                 for (IdxType i = 0; i < m_cpu; i++)
@@ -1111,7 +1115,7 @@ namespace NWQSim
                     }
                 }
             }
-            results[0] = (rand <= prob_of_one ? 1 : 0);
+            results[0] = measured_one;
             BARR_MPI;
         }
         // Compute the expectation value for a single operator in the diagonal basis
@@ -1221,7 +1225,7 @@ namespace NWQSim
             {
                 IdxType idx = (i_proc)*per_pe_work + i;
                 if ((idx & mask) != 0)
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
+                    sum += sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
             }
             BARR_MPI;
             MPI_Allreduce(&sum, &prob_of_one, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);

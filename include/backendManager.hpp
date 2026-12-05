@@ -64,17 +64,22 @@ public:
 #endif
     }
 
+    static std::string checked_method(const std::string &uppercase_backend, std::string method)
+    {
+        std::transform(method.begin(), method.end(), method.begin(),
+                       [](unsigned char c) { return std::toupper(c); });
+        if (method == "DM" && (uppercase_backend == "OPENMP" || uppercase_backend == "MPI"))
+            throw std::invalid_argument(uppercase_backend + " supports only statevector simulation. Use the CPU backend for density-matrix simulation.");
+        return method;
+    }
+
     static std::shared_ptr<NWQSim::QuantumState> create_state(std::string backend, NWQSim::IdxType numQubits, std::string simulator_method = "SV")
     {
         // Convert to uppercase
         std::transform(backend.begin(), backend.end(), backend.begin(),
                        [](unsigned char c)
                        { return std::toupper(c); });
-        
-         // Convert to uppercase
-        std::transform(simulator_method.begin(), simulator_method.end(), simulator_method.begin(),
-                       [](unsigned char c)
-                       { return std::toupper(c); });
+        simulator_method = checked_method(backend, simulator_method);
         if (backend == "CPU")
         {
             if (simulator_method == "SV")

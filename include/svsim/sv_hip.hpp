@@ -513,7 +513,8 @@ namespace NWQSim
             ValType prob_of_one = m_real[0];
             grid.sync();
 
-            if (rand < prob_of_one)
+            const bool measured_one = rand < prob_of_one;
+            if (measured_one)
             {
                 ValType factor = 1. / sqrt(prob_of_one);
                 for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
@@ -548,7 +549,7 @@ namespace NWQSim
                 }
             }
             if (tid == 0)
-                results_gpu[cur_index] = (rand <= prob_of_one ? 1 : 0);
+                results_gpu[cur_index] = measured_one;
             BARR_HIP;
         }
 

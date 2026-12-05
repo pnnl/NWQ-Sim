@@ -15,21 +15,23 @@ Production-ready Variational Quantum Eigensolver (VQE) module built on the NWQ-S
 
 ## Building
 
-This module will not automatically build together with NWQ-Sim. Follow the project-wide instructions in `doc/user_manual.md` to configure and compile the tree. If you cloned without `--recursive`, fetch the bundled NLopt and pybind11 sources before running CMake:
+The VQE module builds together with NWQ-Sim, because `-DNWQSIM_ENABLE_VQE=ON` is the default. Follow the project-wide instructions in `doc/user_manual.md` to configure and compile the tree. If you cloned without `--recursive`, fetch the bundled NLopt and pybind11 sources before running CMake:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-Importantly, `-DNWQSIM_ENABLE_VQE=ON` should be added in the `make` command to enable VQE function. For example,
+For example, the following configures a build with MPI and the NVIDIA GPU backend for A100 GPUs, using the Cray compiler wrappers:
 
 ```bash
 cmake .. -DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=CC \
- -DNWQSIM_ENABLE_VQE=ON \        # enable VQE
- -DVQE_ENABLE_MPI=ON \           # enable MPI
- -DCMAKE_CUDA_HOST_COMPILER=CC \ # enable NVDIA GPU backend
- -DCMAKE_BUILD_TYPE=Release
+  -DNWQSIM_ENABLE_VQE=ON \
+  -DNWQSIM_ENABLE_CUDA=ON -DCUDA_ARCH=80 \
+  -DVQE_ENABLE_MPI=ON \
+  -DCMAKE_BUILD_TYPE=Release
 ```
+
+`-DNWQSIM_ENABLE_CUDA=ON` builds the NVIDIA GPU backend and needs the GPU architecture in `-DCUDA_ARCH` (80 for A100). `-DNWQSIM_ENABLE_HIP=ON` builds the AMD backend instead and needs `-DHIP_ARCH`. `-DVQE_ENABLE_MPI=ON`, the default, lets ADAPT-VQE share the operator gradients across MPI ranks and needs an MPI installation. Set `-DVQE_ENABLE_MPI=OFF` on a machine without MPI.
 
 The build system will take care of compiling NLopt during the normal configure/build step.
 
@@ -41,17 +43,12 @@ The VQE module is packaged as an optimized Python package. Install with:
 pip install .
 ```
 
-This automatically handles all dependencies including `scikit-build-core`, `pybind11`, CMake, and compilers. The installation creates the `nwqsim_vqe` package with proper library bundling and rpath configuration.
-
-**Optional Dependencies:**
-
-- For development: `pip install .[dev]`
-- For SciPy optimization: `pip install scipy numpy` (user responsibility)
+pip installs the build requirements (`scikit-build-core`, `pybind11`, CMake and Ninja) and compiles the package with the C and C++ compilers on the system. The installed `nwqsim_vqe` package includes the libraries it loads. With the default CMake options, pip builds the CPU backend with MPI. Pass other options with `--config-settings`, for example `pip install . --config-settings=cmake.define.VQE_ENABLE_MPI=OFF` on a machine without MPI. An NVIDIA GPU build adds `--config-settings=cmake.define.NWQSIM_ENABLE_CUDA=ON --config-settings=cmake.define.CUDA_ARCH=80`, with the architecture of the GPU. `pip install ".[scipy]"` also installs SciPy and NumPy, which the SciPy example below uses.
 
 **Installation Options:**
 
 - Production: `pip install .` (recommended)
-- Development: Configure with CMake and add `build/vqe` to `PYTHONPATH`
+- Development: after a CMake build in `build`, copy `vqe/python/nwqsim_vqe` to a working directory, copy `build/vqe/_core*`, `build/vqe/libvqe.*` and `build/vqe/nlopt/libnlopt*` into that copy, and add its parent directory to `PYTHONPATH`
 - C++ only: Set `-DVQE_BUILD_PYTHON=OFF` during CMake configuration
 
 Running `cmake --build <build-dir>` produces:
@@ -62,7 +59,7 @@ Running `cmake --build <build-dir>` produces:
 
 ## Command-Line Usage
 
-Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Hamiltonian file and electron count.
+Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Hamiltonian file and electron count. UCCSD and ADAPT-VQE start from the closed-shell reference with n/2 doubly occupied spatial orbitals, so give an even electron count.
 
 ```
 "INFORMATIONAL"
@@ -70,37 +67,39 @@ Launch VQE via the `nwq_vqe` executable. The two mandatory arguments are the Ham
 "  -l, --list-backends   List available backends and exit."
 "REQUIRED"
 "  -f, --hamiltonian     Path to the input Hamiltonian file (sum of Fermionic operators)."
-"  -p, -n, --nparticles  Number of electrons in molecule."
+"  -p, -n, --nparticles  Number of electrons, even for the closed-shell UCCSD reference."
 "OPTIONAL (Hamiltonian, Ansatz and Backend)"
 "  --xacc                Enable XACC/Qiskit indexing scheme (default)."
 "  --ducc                Enable DUCC indexing scheme."
-"  --sym, --symm         UCCSD symmetry level (0->none, 1->spin, 2->orbital, 3->full). Default to 3."
+"  --sym, --symm         UCCSD symmetry level. 1 pairs singles and same-spin doubles with their spin-flipped copies, 2 and 3 (identical) also mixed-spin doubles, 0 none. Default to 3."
 "  -b, --backend         Simulation backend (CPU, NVGPU, AMDGPU). MPI parallelism is controlled by mpirun/srun. Default to CPU."
-"  --seed                Random seed for reproducibility."
+"  --seed                Seed for the random perturbations of SPSA gradients. It does not seed NLopt's stochastic algorithms."
 "OPTIONAL (Global Minimizer)"
 "  -v, --verbose         Print additional progress information."
-"  -o, --optimizer       NLopt optimizer (e.g. LN_COBYLA, LN_BOBYQA, LN_NEWUOA, LD_LBFGS)."
+"  -o, --optimizer       NLopt optimizer for VQE and ADAPT inner optimizations (defaults LN_COBYLA for VQE, LD_LBFGS for ADAPT)."
 "  --opt-config          Path to JSON file with optimizer parameter overrides."
 "  -lb, --lbound         Optimizer lower bound (default -π)."
 "  -ub, --ubound         Optimizer upper bound (default π)."
 "  --reltol              Relative tolerance termination criterion."
-"  --abstol              Absolute tolerance termination criterion (default 1e-6)."
-"  --grad-step           Forward-difference gradient step for derivative-based optimizers (VQE and ADAPT inner solves) (default 1e-5)."
+"  --abstol              Absolute tolerance termination criterion (default 1e-6 for VQE, none for ADAPT inner optimizations)."
+"  --grad-step           Finite-difference step h for VQE and ADAPT optimizer gradients (default 1e-5)."
+"  --forward-diff        Use forward differences at x+h (N+1 energy evaluations per gradient) instead of central differences at x+-h (2N+1)."
 "  --stopval             Objective stop value."
-"  --maxeval             Maximum number of function evaluations in VQE optimization (default 100)."
+"  --maxeval             Maximum optimizer objective calls per VQE optimization, and per ADAPT inner optimization (default 100)."
 "  --maxtime             Maximum VQE optimizer time (seconds)."
-"  --spsa                Enable SPSA gradient estimation (2 evals) instead of forward difference (N+1 evals)."
-"  --init-params         [For VQE only] Initial parameters: single value (repeat for all) or file with comma-separated values."
+"  --spsa                Estimate gradients by SPSA (3 energy evaluations per gradient) instead of finite differences."
+"  --init-params         [For VQE only] Initial parameters: a single value (repeat for all) or a file with comma-separated values."
 "  --save-params         [For VQE only] Save optimized parameters to {hamiltonian_path}-vqe_params.txt."
 "OPTIONAL (ADAPT-VQE)"
 "  --adapt               Enable ADAPT-VQE instead of standard VQE."
-"  -ag, --adapt-gradtol  Operator Gradient norm tolerance (Default 1e-3)."
+"  -ag, --adapt-gradtol  Stop ADAPT when the norm of the gradient vector over the operator pool is below this (default 1e-3)."
 "  --adapt-grad-step     Central-difference step for ADAPT operator gradients (default 1e-4)."
-"  -af, --adapt-fvaltol  Energy change tolerance (default disabled)."
+"  -af, --adapt-fvaltol  Absolute energy change tolerance after an amplitude update (default disabled)."
 "  -am, --adapt-maxeval  Maximum ADAPT iterations (default 50)."
 "  -ak, --adapt-batch-k  Maximum operators appended per ADAPT iteration (default 1)."
 "  -at, --adapt-tau      Gradient threshold fraction for batched selection (default 1.0)."
 "  -as, --adapt-save     Save parameters every iteration to {hamiltonian_path}-adapt_params.txt."
+"  --adapt-log-memory    Print the peak resident memory (RSS) at the start of each ADAPT iteration."
 "  -al, --adapt-load     Load ADAPT-VQE state from file to resume optimization."
 "SIMULATOR OPTIONS"
 "  --num_threads         Specify number of threads (ignored in current backend)."
@@ -130,16 +129,16 @@ Example – ADAPT-VQE with checkpointing (the parameter values are saved under t
 ```bash
 ./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt --adapt-save --adapt-log-memory
 # To resume from checkpoint:
-./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt --adapt-load qe/example_hamiltonians/H4_4_0.9_xacc.hamil-adapt_params.txt
+./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt --adapt-load vqe/example_hamiltonians/H4_4_0.9_xacc.hamil-adapt_params.txt
 ```
 
-Example – ADAPT-VQE with SPSA gradient and GPU acceleration:
+Example – ADAPT-VQE on a GPU, with the L-BFGS inner optimizer using SPSA gradients (see [Gradient Methods](#gradient-methods)):
 
 ```bash
-./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt -b NVGPU --spsa --adapt-maxeval 50
+./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt -b NVGPU -o LD_LBFGS --spsa --adapt-maxeval 50
 ```
 
-Example - Batched-ADAPT-VQE: include at most `-ak` number of operators in each outter ADAPT iteration if their operator gradient norms are larger than $\tau |g_{max}|$ where $ \tau > 0$ is defined by `-at`.
+Example - Batched-ADAPT-VQE: append up to `-ak` distinct operators in each ADAPT iteration, largest gradient first, choosing only operators whose absolute gradient is at least $\tau |g_{max}|$, where $g_{max}$ is the largest operator gradient and $\tau > 0$ is set by `-at`. As in single-operator ADAPT, the candidates are the whole pool, so an operator already in the ansatz can be appended again.
 
 ```bash
 ./build/vqe/nwq_vqe -f vqe/example_hamiltonians/H4_4_0.9_xacc.hamil -p 4 --adapt -ak 10 -at 0.5
@@ -147,9 +146,11 @@ Example - Batched-ADAPT-VQE: include at most `-ak` number of operators in each o
 
 ## Python API
 
-The `nwqsim_vqe` package provides a Python interface with error handling and type hints.
+The `nwqsim_vqe` package provides a Python interface with error handling and type hints. The examples below run from the repository root and use the Hamiltonians in `vqe/example_hamiltonians`. Each example continues from the one before it.
 
 ### Quick Start
+
+This example finds the ground-state energy of H₂ (2 spatial orbitals, 2 electrons) with UCCSD VQE, starting from chosen amplitudes.
 
 ```python
 import nwqsim_vqe as vqe
@@ -162,8 +163,8 @@ print("Version:", vqe.__version__)
 # 1) Create molecular system (convenience function)
 system = vqe.system(n_spatial_orbitals=2, n_electrons=2)
 
-# 2) Load and transform Hamiltonian  
-hamiltonian = vqe.load_hamiltonian("h2_sto3g.txt")
+# 2) Load the fermionic Hamiltonian and map it to Pauli terms
+hamiltonian = vqe.load_hamiltonian("vqe/example_hamiltonians/H2_2_1.2_xacc.hamil")
 pauli_terms = vqe.transform(hamiltonian)
 
 # 3) Build UCCSD ansatz
@@ -172,11 +173,12 @@ ansatz.build()
 
 # 4) Configure optimization with custom initial parameters
 options = vqe.Options()
-options.optimizer = "L-BFGS-B"
+options.optimizer = "LD_LBFGS"
 options.max_evaluations = 1000
-options.use_gpu = True
+options.central_difference = True  # Gradients from x+h and x-h (the default)
+options.use_gpu = vqe.check_gpu_support()  # The GPU backend needs a CUDA or HIP build
 options.relative_tolerance = 1e-8
-options.initial_parameters = [0.1, -0.2, 0.05]  # Custom starting parameters (must match ansatz.parameter_count)
+options.initial_parameters = [0.1, -0.2]  # One value per independent amplitude (ansatz.num_parameters, 2 here)
 
 # 5) Run VQE
 result = vqe.run(ansatz, pauli_terms, options)
@@ -184,6 +186,8 @@ print(f"Ground state energy: {result.energy:.8f}")
 print(f"Converged: {result.success} ({result.evaluations} evaluations)")
 print(f"Final parameters: {result.parameters}")
 ```
+
+The run prints a ground-state energy of −1.05674075 Ha, converged after 35 energy evaluations. Setting `use_gpu = True` on a build without CUDA or HIP raises `RuntimeError` when the run starts.
 
 ### SciPy Integration
 
@@ -194,7 +198,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 # Create energy evaluator
-evaluator = vqe.EnergyEvaluator(ansatz, pauli_terms, use_gpu=True)
+evaluator = vqe.EnergyEvaluator(ansatz, pauli_terms, use_gpu=vqe.check_gpu_support())
 
 # Set up initial parameters
 x0 = np.zeros(evaluator.parameter_count)
@@ -204,12 +208,12 @@ def objective(params):
     return evaluator.energy(params.tolist())
 
 # Use any SciPy optimizer
-result = minimize(objective, x0, method="L-BFGS-B", 
-                 options={"maxiter": 1000})
+scipy_result = minimize(objective, x0, method="L-BFGS-B",
+                        options={"maxiter": 1000})
 
-print(f"Optimal energy: {result.fun:.8f}")
-print(f"Converged: {result.success}")
-print(f"Function evaluations: {result.nfev}")
+print(f"Optimal energy: {scipy_result.fun:.8f}")
+print(f"Converged: {scipy_result.success}")
+print(f"Function evaluations: {scipy_result.nfev}")
 ```
 
 ### Usage Examples
@@ -218,14 +222,13 @@ print(f"Function evaluations: {result.nfev}")
 
 ```python
 # Create reusable energy evaluator for optimization loops
-evaluator = vqe.EnergyEvaluator(ansatz, pauli_terms, use_gpu=True)
+evaluator = vqe.EnergyEvaluator(ansatz, pauli_terms, use_gpu=vqe.check_gpu_support())
 
-# Energy evaluation  
-energy = evaluator.energy([0.1, -0.2, 0.3])
+# Energy at chosen amplitudes, one value per independent amplitude
+energy = evaluator.energy([0.1, -0.2])
 
-# Or make it callable
-energy_func = evaluator  # EnergyEvaluator is callable
-energy = energy_func([0.1, -0.2, 0.3])
+# EnergyEvaluator is also callable
+energy = evaluator([0.1, -0.2])
 ```
 
 #### Data Structures
@@ -234,11 +237,11 @@ energy = energy_func([0.1, -0.2, 0.3])
 # All classes have meaningful __repr__ and __str__
 print(system)  # System(orbitals=2, electrons=2, qubits=4)
 print(ansatz)  # UCCSD(qubits=4, parameters=2)
-print(result)  # VQEResult(energy=-1.85727503, evaluations=247, converged=True)
+print(result)  # VQEResult(energy=-1.05674075, evaluations=35, converged=True)
 
-# Pauli terms with readable output  
+# Pauli terms with readable output
 for term in pauli_terms[:3]:
-    print(term)  # 0.174073 IIXX, -0.174073 IIXY, etc.
+    print(term)  # -0.419602 I, then 0.116987 Z, then -0.083203 ZI
 ```
 
 #### Configuration Classes
@@ -246,24 +249,20 @@ for term in pauli_terms[:3]:
 ```python
 options = vqe.Options()
 try:
-    options.max_evaluations = -100  # Raises ValueError
+    options.gradient_step = 0.0  # The finite-difference step must be positive
 except ValueError as e:
     print(f"Validation error: {e}")
 
 # Configuration display
-print(options)  # Options(optimizer='L-BFGS-B', max_eval=1000, gpu=False)
+print(options)  # Options(mode='vqe', optimizer='LN_COBYLA', max_eval=100, gpu=False)
 ```
 
 ### ADAPT-VQE Configuration
 
-ADAPT-VQE provides adaptive circuit construction with configuration options:
+ADAPT-VQE grows the circuit one operator at a time. This example runs it for H₄ (4 spatial orbitals, 4 electrons):
 
 ```python
 import nwqsim_vqe as vqe
-
-# Load system using convenience functions
-system = vqe.system(n_spatial_orbitals=4, n_electrons=4)
-hamiltonian = vqe.load_hamiltonian("h4_square.txt")
 
 # Configure ADAPT with the unified options object
 adapt_options = vqe.Options()
@@ -273,15 +272,15 @@ adapt_options.adapt_max_iterations = 50
 adapt_options.adapt_gradient_tolerance = 1e-4
 adapt_options.adapt_energy_tolerance = 1e-8
 
-# Configure inner VQE optimization for each ADAPT step
-adapt_options.adapt_optimizer = "L-BFGS-B"
+# Configure the inner optimization of each ADAPT iteration
+adapt_options.adapt_optimizer = "LD_LBFGS"
 adapt_options.adapt_max_evaluations = 500
-adapt_options.adapt_max_time = 600.0    # Time limit per ADAPT iteration in seconds
-adapt_options.use_gpu = True
+adapt_options.adapt_max_time = 600.0    # Time limit in seconds for each inner optimization
+adapt_options.use_gpu = vqe.check_gpu_support()
 
 # Run ADAPT-VQE
 result = vqe.adapt(
-  hamiltonian_file="h4_square.txt",
+  hamiltonian_file="vqe/example_hamiltonians/H4_4_0.9_xacc.hamil",
   n_electrons=4,
   options=adapt_options
 )
@@ -293,6 +292,8 @@ print(f"Total evaluations: {result.energy_evaluations}")
 print(f"Selected operators: {result.selected_labels}")
 print(f"Converged: {result.success}")
 ```
+
+The run prints a final energy of −2.18027942 Ha after 9 ADAPT iterations, together with the labels of the selected operators. Labels joined by a comma share one amplitude.
 
 ### Error Handling
 
@@ -334,7 +335,7 @@ except ValueError as e:
 
 - **`system()`**: Convenience constructor
 - **`load_hamiltonian()`**: File loading with error context
-- **`run_vqe()` / `run_vqe_with_ansatz()`**: Main VQE entry points
+- **`run()` / `run_from_file()`**: VQE with a built ansatz, or directly from a Hamiltonian file
 - **`adapt()`**: ADAPT-VQE with adaptive circuit construction
 - **`EnergyEvaluator`**: Interface for external optimizers
 - **`list_optimizers()` / `check_gpu_support()`**: System introspection
@@ -348,44 +349,67 @@ except ValueError as e:
 ### Key Features
 
 - **Error handling**
-- **Input validation** for all configuration parameters
+- **Input validation** for configuration parameters
 - **String representations** (`__repr__`, `__str__`) for all classes
 - **Property-based access** with getters/setters instead of raw attributes
-- **Parallel computation support**
+- **GPU execution** on CUDA or HIP builds
 - **Clean external optimizer interface** via `EnergyEvaluator`
-- **GPU auto-fallback** with warnings instead of crashes
 - **Type hints and documentation** throughout the API
 
 ## C++ Library Usage
 
-The shared library `libnwqsim` exports the QFlow ABI defined in `include/nwqsim_qflow.hpp`. It provides:
+The shared library `libnwqsim` provides the QFlow interface declared in `vqe/include/nwqsim_qflow.hpp`. Programs that call it, such as ExaChem, pass a `vqe::vqe_options` by value, so recompile them whenever NWQ-Sim is updated.
 
-- `parseHamiltonianFile` – load a Fermionic Hamiltonian into the coefficient/operator form.
-- `qflow_nwqsim` – run a UCCSD VQE and obtain the ground-state energy plus the parameter list. Pass an optional `vqe::vqe_options` instance (from `vqe_options.hpp`) to override defaults such as optimizer, bounds, GPU usage, or initial parameters.
+- `parseHamiltonianFile(path)` reads a fermionic Hamiltonian in the format of the files in `vqe/example_hamiltonians` and returns its terms as (operator string, coefficient) pairs.
+- `qflow_nwqsim(hamiltonian, n_electrons, backend, options)` runs UCCSD VQE from the closed-shell reference, so `n_electrons` must be even, and returns `(energy, converged, amplitudes)`. The backend is `"CPU"`, or `"NVGPU"` or `"AMDGPU"` on CUDA or HIP builds. Backend strings are case-insensitive, and `"GPU"`, `"NVGPU_MPI"`, `"HIP"` and `"HIP_MPI"` also select the GPU. Any other string runs on the CPU.
 
-Link against `libvqe` for native access to the solver primitives (environment, ansatz builders, state-vector backends, and the `execution` runners).
+Without `options`, `qflow_nwqsim` uses the `vqe::vqe_options` defaults except for the optimizer, `LD_LBFGS`, and an absolute tolerance of 1e-8. A given `options` is used as it is, except that `qflow_nwqsim` always runs standard VQE and sets `use_gpu` from the backend. The defaults of `vqe::vqe_options` are `LN_COBYLA` and an absolute tolerance of 1e-6, so set every field the calculation depends on. When `initial_parameters` is not empty, it holds one value per entry of `amplitudes`, in the same order. Another length raises `std::invalid_argument`. `nwq_vqe` prints this number as `unique parameters` for the same Hamiltonian, electron count, `--sym` and orbital ordering.
 
-Example with custom options:
+`converged` is true when NLopt ended with a positive status, which includes reaching `max_evaluations`. `amplitudes` holds one entry per independent amplitude, singles first and then doubles. Each entry pairs the spin-orbital indices of one excitation, in the ordering that `use_xacc_indexing` selects (XACC by default), `[i, a]` for $T = a_a^\dagger a_i$ or `[i, j, a, b]` for $T = a_a^\dagger a_b^\dagger a_j a_i$, with its amplitude $t$, and the ansatz applies $\exp(t(T - T^\dagger))$ for that excitation, as described in [Default Orbital Ordering in the Output](#default-orbital-ordering-in-the-output).
+
+At symmetry level 1 and above, a listed single or same-spin double excitation also sets the amplitude of its spin-flipped copy, in which every α spin orbital is replaced by its β partner and every β by its α partner. The copy has the same amplitude $t$ and is not listed. At levels 2 and 3 the same holds for mixed-spin doubles, except one whose spin-flipped copy is the excitation itself. At level 0 every excitation is listed with its own amplitude. With `trotter_steps` set to n, each of the n Trotter steps applies $\exp((t/n)(T - T^\dagger))$ for every excitation, listed or not, in the ansatz order, so the result depends on that order when the generators do not commute.
+
+The following program runs QFlow on the H₄ example on the CPU:
 
 ```cpp
 #include "nwqsim_qflow.hpp"
-#include "vqe_options.hpp"
 
-vqe::vqe_options opts;
-opts.verbose = false; // Set to true for more information
-opts.trotter_steps = 1;
-opts.symmetry_level = 3;
-opts.lower_bound = -kPi; // -pi
-opts.upper_bound = kPi; // pi
-opts.max_evaluations = 100; // Max number of optimization iterations
-opts.relative_tolerance = -1.0; // -1 for no relative tolerance
-opts.absolute_tolerance = 1e-8; // -1 for no absolute tolerance
-opts.max_time = -1.0; // -1 for no max time
-opts.optimizer = nlopt::LD_LBFGS; // Use a derivative-based optimizer to enable gradient computation
-opts.initial_parameters = {0.1, 0.2, 0.3, ...};  // Must match parameter count for the used ansatz (UCCSD)
+#include <cstdio>
 
-auto [energy, converged, parameters] = qflow_nwqsim(ham_ops, n_electrons, "NVGPU", opts);
+int main()
+{
+  const auto hamiltonian = parseHamiltonianFile("vqe/example_hamiltonians/H415.hamil");
+
+  vqe::vqe_options options;
+  options.optimizer = nlopt::LD_LBFGS;
+  options.max_evaluations = 100;
+  options.absolute_tolerance = 1e-8;
+
+  const auto [energy, converged, amplitudes] = qflow_nwqsim(hamiltonian, 4, "CPU", options);
+  std::printf("energy %.10f, converged %d, %zu amplitudes\n", energy, converged, amplitudes.size());
+  for (const auto &[indices, amplitude] : amplitudes)
+  {
+    for (int index : indices)
+    {
+      std::printf("%d ", index);
+    }
+    std::printf(": %.6f\n", amplitude);
+  }
+}
 ```
+
+Save it as `qflow_example.cpp` in the repository root, and build and run it there after building NWQ-Sim in `build`:
+
+```bash
+c++ -std=c++17 qflow_example.cpp -Ivqe/include -Iinclude -Ivqe/nlopt/src/api -Ibuild/vqe/nlopt \
+    -Lbuild/vqe -Lbuild/vqe/nlopt -lnwqsim -lvqe -lnlopt \
+    -Wl,-rpath,$PWD/build/vqe -Wl,-rpath,$PWD/build/vqe/nlopt -o qflow_example
+./qflow_example
+```
+
+It prints an energy of −1.9947639736 Ha, `converged 1` and the 15 amplitudes with their spin-orbital indices.
+
+Link against `libvqe` for native access to the solver primitives (environment, ansatz builders, state-vector backends, and the `execution` runners).
 
 ## Advanced CLI Features
 
@@ -415,27 +439,25 @@ This repeats the value for all parameters in the ansatz.
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --maxeval 1000 --save-params
 ```
 
-Creates `hamiltonian.txt-vqe_params.txt` with the final optimized parameters.
+After a successful optimizer run, the CLI writes the final parameters to `hamiltonian.txt-vqe_params.txt`.
 
 ### Gradient Methods
 
-The module supports multiple gradient estimation methods for optimization:
+Only gradient-based NLopt optimizers, whose codes begin with `LD_` or `GD_` (for example `-o LD_LBFGS`), use a gradient. With `LN_COBYLA`, the VQE default, or another derivative-free optimizer, `--grad-step`, `--forward-diff` and `--spsa` have no effect. `--maxeval` counts optimizer objective calls. A call that requests the gradient costs 2N+1 energy evaluations with central differences, and some optimizers, such as `LD_SLSQP`, also make calls that request only the energy. `LD_LBFGS` requests the gradient in every call and checks the limit only between line searches, so a run can make more calls than `--maxeval`, up to the end of the line search in progress.
 
-**Numerical gradients (default for derivative-based optimizers):**
+**Numerical gradients (default for gradient-based optimizers):**
 
-- Uses forward finite difference with step size 1e-5
-- Requires N+1 function evaluations per gradient
-- More accurate for smooth functions
+- With `--grad-step h` (default `1e-5`), standard VQE and the ADAPT inner optimizer use central differences, evaluating each parameter at `x+h` and `x-h`. A gradient of N parameters takes 2N+1 energy evaluations, counting the one at `x`, and its error is of order h².
+- `--forward-diff` (Python: `options.central_difference = False`) evaluates only `x+h`, which takes N+1 energy evaluations with an error of order h. Near a minimum that error can be as large as the gradient, and `LD_LBFGS` may then stop with an NLopt failure before it meets its tolerance.
 
 **SPSA gradient (Simultaneous Perturbation Stochastic Approximation):**
 
 ```bash
-./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --spsa
+./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 -o LD_LBFGS --spsa
 ```
 
-- Only 2 function evaluations per gradient regardless of dimension
-- Beneficial for large parameter spaces
-- Useful when evaluation cost is very high
+- 3 energy evaluations per gradient regardless of the number of parameters, which helps when N is large or each energy evaluation is expensive
+- The gradient is estimated from the energies at `x` plus and minus a random ±1e-4 perturbation of all parameters, so its error is much larger than that of a finite-difference gradient
 
 ### ADAPT-VQE Checkpointing
 
@@ -460,7 +482,13 @@ Creates `hamiltonian.txt-adapt_params.txt` with full ADAPT state including:
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --adapt --adapt-load hamiltonian.txt-adapt_params.txt
 ```
 
-The optimizer validates that symmetry settings match and resumes from the saved iteration.
+The optimizer checks the operator pool and symmetry settings, rebuilds the selected operators, and resumes from the last complete iteration. In a resumed run, `-am` limits the number of new iterations. New iterations continue the numbering in the checkpoint, and the reported number of ADAPT iterations includes the iterations loaded from it. The reported initial objective value of a resumed run is the energy of the loaded iteration.
+
+The loader does not compare the Hamiltonian file named in the checkpoint header or the orbital ordering with the current run, so resume with the same Hamiltonian file, electron count and orbital ordering as the run that wrote the checkpoint. A different Hamiltonian with the same operator pool loads without an error and gives meaningless energies.
+
+A complete iteration includes its energy, declared parameter count, operator indices and one value per parameter. Each line ends with a newline, including the last parameter. If a write stops partway through the final iteration, the loader reports the last complete iteration and resumes from it. A file with no complete iteration or with a malformed earlier iteration gives an error. Loading alone leaves the file intact. When `--adapt-save` writes the next iteration to that same file, it first removes the incomplete suffix.
+
+When you resume from a separate backup file with `--adapt-load backup --adapt-save`, the solver writes to `{hamiltonian_path}-adapt_params.txt`. If the output file already contains data, its bytes through the selected iteration must match the backup. Saving the first new iteration replaces any later history in the output file. To keep that history, move the output file aside before resuming.
 
 ### Memory and Performance Monitoring
 
@@ -470,7 +498,7 @@ The optimizer validates that symmetry settings match and resumes from the saved 
 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 --adapt --adapt-log-memory
 ```
 
-Logs RSS memory usage per ADAPT iteration to track memory growth.
+Prints the peak resident memory (RSS) of the process at the start of each ADAPT iteration, counting iterations from 0.
 
 **Verbose output:**
 
@@ -494,44 +522,49 @@ Operator gradient computation in ADAPT-VQE can be parallelized using MPI:
 mpirun -np 8 ./build/vqe/nwq_vqe -f hamiltonian.txt -p 4 -b NVGPU --adapt --adapt-maxeval 50
 ```
 
-Each MPI rank evaluates a subset of operators, reducing wall-clock time for large operator pools.
+Each MPI rank evaluates the gradients of a subset of operators, which reduces the wall-clock time for large operator pools. Rank 0 runs the inner optimization of each iteration and prints the results. The reported number of energy evaluations includes the operator gradients of all ranks. The reference energy, the energy at the start of each iteration and the optimized energy, which every rank computes, count once. Standard VQE does not use MPI, so run it as a single process.
 On multi-GPU nodes, launch one MPI rank per GPU (`--gpus-per-task=1` with scheduler-specific GPU binding).
 
 ## Configuration Reference
 
 ### CLI Defaults and Behavior
 
-**Symmetry Level:** Default is now 3 (full symmetry), forcing equivalentance of parameters corresponding to symmetric excitation operators. Values range from 0 (no symmetry) to 3 (full).
+**Symmetry Level:** Values range from 0 to 3, with 3 as the default. At level 1 and above, a single or same-spin double excitation shares its amplitude with its spin-flipped copy. Levels 2 and 3 build the same ansatz, in which mixed-spin doubles also share an amplitude with their spin-flipped copies, except those that are their own copy. At level 0 every excitation has its own amplitude.
 
-**Parameter Bounds:** Default bounds are -π to π. Through the range [-0.9, 0.9] is suitable for most UCCSD ansatze.
+**Parameter Bounds:** Default bounds are -π to π. Narrower bounds, such as `-lb -0.9 -ub 0.9`, confine every amplitude to that range.
 
 **ADAPT-VQE Iterations:** Default maximum is 50 iterations.
 
 **Tolerances:**
 
-- Gradient tolerance (ADAPT): 1e-3 (convergence when gradient norm is below this)
-- Energy tolerance (ADAPT): Disabled by default. When enabled, ADAPT stops when energy change between iterations drops below this threshold.
+- Gradient tolerance (ADAPT): 1e-3. In each iteration ADAPT computes the energy gradient of every pool operator, including those already in the ansatz, and stops when the L2 norm of this gradient vector is below the tolerance. Otherwise it appends the operator with the largest absolute gradient, which may already be in the ansatz, and reoptimizes all amplitudes. These are the rules of Grimsley et al., [Nat. Commun. 10, 3007 (2019)](https://doi.org/10.1038/s41467-019-10988-2).
+- Energy tolerance (ADAPT): Disabled by default. With `-af` enabled, ADAPT stops when an iteration changes the amplitudes and the absolute change in energy is below the tolerance.
 
-**Time Limits:** Specified in seconds for VQE optimizations in full UCCSD VQE function and ADAPT-VQE function. A value less than or equal to 0 means unlimited. Useful for resource-constrained environments.
+**Time Limits:** `--maxtime` limits the wall-clock time in seconds of the VQE optimization, or of each ADAPT inner optimization. In the CLI, a value less than or equal to 0 means no limit, which is the default. The Python fields `max_time` and `adapt_max_time` have no limit by default and accept only positive values.
+
+**ADAPT Inner Optimizer:** ADAPT uses `LD_LBFGS` by default. If an inner optimization leaves the amplitudes unchanged, ADAPT continues within the iteration limit set by `-am`. Even if the next iteration selects the same operator, it adds an independent amplitude that can allow a further decrease in energy.
+
+**Exit Status:** `nwq_vqe` exits with status 0 for `Converged: yes` and status 1 for `Converged: no`. ADAPT reports `Converged: no` when it reaches the iteration limit before meeting a convergence tolerance.
 
 ### VQE-specific vqe_options
 
 - `initial_parameters`: Custom starting parameters for optimization
-- `max_evaluations`: Function evaluation limit
+- `max_evaluations`: Limit on optimizer objective calls
 - `max_time`: Wall-clock time limit
 - `optimizer`: NLopt algorithm (LD_LBFGS, LN_COBYLA, etc.)
 - `relative_tolerance` / `absolute_tolerance`: Convergence criteria
+- `gradient_step`, `central_difference`, `use_spsa_gradient`: Optimizer gradient by finite differences with step h, central (default) or forward, or by SPSA. These apply also to the ADAPT inner optimizer, and only when the optimizer is gradient-based
 
 ### ADAPT-specific vqe_options
 
-- `adapt_initial_parameters`: Starting parameters for inner VQE in first ADAPT iteration
-- `adapt_max_evaluations`: Function evaluations per inner VQE solve
-- `adapt_max_time`: Time limit per inner VQE solve
-- `adapt_gradient_step`: Step size for central difference gradient (default 1e-4)
+- `adapt_initial_parameters`: Starting amplitudes for the inner optimization of the ADAPT iteration whose parameter count equals their length. They replace the amplitudes carried over from earlier iterations, and a list of any other length is not used
+- `adapt_optimizer`: NLopt optimizer for the ADAPT inner optimizations (default `LD_LBFGS`)
+- `adapt_max_evaluations`: Limit on optimizer objective calls per ADAPT inner optimization
+- `adapt_max_time`: Time limit per ADAPT inner optimization
+- `adapt_gradient_step`: Central-difference step for ADAPT operator gradients (default 1e-4)
 - `adapt_log_memory`: Enable memory tracking
 - `adapt_save_params`: Auto-save state every iteration
 - `adapt_load_state_file`: Resume from checkpoint
-- `use_spsa_gradient`: Enable SPSA gradient method
 
 
 # Default Orbital Ordering in the Output
@@ -546,43 +579,36 @@ gives
 
 ```
 --------- Result Summary ---------
-Method                 : VQE, Symmetry Level = 2
-Ansatz                 : UCCSD Minimal
-# Ham. Pauli Strings   : 197
-Operator Stats         : 26 operators, 15 parameters, and 3428 Gates
-Circuit Stats          : 1934 depth, 1988 1q gates, 1440 2q gates, 0.315 gate density
-Optimization terminated: Function tolerance reached
-# function eval.       : 673
-Evaluation Time        : 0 hrs 0 mins 1.3581 secs
-Final objective value  : -1.9947639715805670
+Method                 : VQE
+Symmetry level         : 2
+# Hamiltonian terms    : 185
+# Evaluations          : 688
+Converged              : yes
+Final objective value  : -1.994763971465417
+Initial objective value: -1.829137412352677
+Objective delta        : -0.1656265591127404
+Evaluation time        : 0.2691 seconds
+Operator stats         : 26 operators, 15 unique parameters, 15 total parameters
+Circuit stats          : 164 gates (4 1q, 0 2q, 160 Pauli rotations)
 Final parameters:
-  2^ 0 :: -0.0045417680471343
-  6^ 4 :: -0.0045417680471343
-  3^ 0 :: -0.0000072708605015
-  7^ 4 :: -0.0000072708605015
-  2^ 1 :: -0.0000086624570434
-  6^ 5 :: -0.0000086624570434
-  3^ 1 :: -0.0072011151790247
-  7^ 5 :: -0.0072011151790247
-  3^ 2^ 1 0 :: 0.0559262141883256
-  7^ 6^ 5 4 :: 0.0559262141883256
-  6^ 2^ 4 0 :: -0.0953014244963014
-  7^ 2^ 4 0 :: -0.0000130689432080
-  6^ 3^ 4 0 :: -0.0000130689432080
-  6^ 2^ 5 0 :: 0.0000125812063835
-  6^ 2^ 4 1 :: 0.0000125812063835
-  7^ 2^ 5 0 :: 0.1753959843323752
-  6^ 3^ 4 1 :: 0.1753959843323752
-  7^ 3^ 4 0 :: -0.1781937728268054
-  6^ 3^ 5 0 :: 0.1262203587657208
-  7^ 2^ 4 1 :: 0.1262203587657208
-  7^ 3^ 5 0 :: 0.0000102348263700
-  7^ 3^ 4 1 :: 0.0000102348263700
-  6^ 2^ 5 1 :: -0.3725823551270946
-  7^ 2^ 5 1 :: 0.0000003964811323
-  6^ 3^ 5 1 :: 0.0000003964811323
-  7^ 3^ 5 1 :: -0.0810860032080360
+    2^ 0 :: -0.004538353669976969
+    3^ 0 :: 1.075865476657577e-05
+    2^ 1 :: 5.899263122298629e-06
+    3^ 1 :: -0.007195838728140535
+    2^ 3^ 1 0 :: 0.05591734340087718
+    2^ 6^ 4 0 :: -0.09530591278027951
+    2^ 7^ 4 0 :: 5.138858650308338e-07
+    2^ 6^ 5 0 :: 2.483383606385681e-06
+    2^ 7^ 5 0 :: 0.1754014128790037
+    3^ 7^ 4 0 :: -0.1782194895702381
+    3^ 6^ 5 0 :: 0.1262214152984972
+    3^ 7^ 5 0 :: -5.816806986159893e-06
+    2^ 6^ 5 1 :: -0.3726057453674173
+    2^ 7^ 5 1 :: -8.835917172875123e-06
+    3^ 7^ 5 1 :: -0.081083201640505
 ```
+
+Each line under `Final parameters` gives an excitation operator $T$ and its amplitude $t$, and the ansatz applies $\exp(t(T - T^\dagger))$ for that excitation. For example, `2^ 0 :: -0.004538353669976969` is the amplitude of $a_2^\dagger a_0$, and `2^ 3^ 1 0 :: 0.05591734340087718` is the amplitude of $a_2^\dagger a_3^\dagger a_1 a_0$. At symmetry levels above 0, excitations related by symmetry share one parameter, and the summary lists one excitation for each parameter.
 
 The default orbital ordering is XACC/Qiskit. For H4 example, the spin orbital ordering is like
 
@@ -594,4 +620,6 @@ The default orbital ordering is XACC/Qiskit. For H4 example, the spin orbital or
  α       β
 ```
 
-That is, `2^ 0` represents $t^{2}_0$ or a single excitation from spin-orbital 0 (spatial 0, alpha) to spin-orbital 2 (spatial 2, alpha). And similarly, `6^ 3^ 4 1` represents $t^{6 3}_{4 1}$ or a double excitation from spin-orbitals 4 (spatial 0, beta) and 1 (spatial 1, alpha) to 6 (spatial 2, beta) and 3 (spatial 3, alpha).
+That is, `2^ 0` represents $t^{2}_0$ or a single excitation from spin-orbital 0 (spatial 0, alpha) to spin-orbital 2 (spatial 2, alpha). And similarly, `2^ 3^ 1 0` represents $t^{2 3}_{0 1}$ or a double excitation from spin-orbitals 0 (spatial 0, alpha) and 1 (spatial 1, alpha) to 2 (spatial 2, alpha) and 3 (spatial 3, alpha).
+
+With `--ducc` (Python: `use_xacc_indexing = False`), the spin orbitals are numbered occupied α, occupied β, virtual α, then virtual β. For H4 with 2 occupied spatial orbitals, the α spin orbitals are 0, 1 (occupied) and 4, 5 (virtual), and the β spin orbitals are 2, 3 and 6, 7.

@@ -81,6 +81,19 @@ int main(int argc, char **argv)
         Config::RANDOM_SEED = std::stoi(config_parser.get_value("random_seed"));
     }
 
+    if (!print_metrics)
+    {
+        try
+        {
+            BackendManager::checked_method(backend, report_fidelity ? "dm" : simulation_method);
+        }
+        catch (const std::invalid_argument &error)
+        {
+            std::cerr << error.what() << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+
 // If MPI or NVSHMEM backend, initialize MPI
 #ifdef MPI_ENABLED
     if (backend == "MPI" || backend == "NVGPU_MPI")

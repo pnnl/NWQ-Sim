@@ -254,9 +254,10 @@ void statevector_cpu::apply_y_basis_forward(std::size_t qubit) {
   const std::size_t block = static_cast<std::size_t>(1) << qubit;
   const std::size_t stride = block << 1;
   const double c0r = kHalf;
-  const double c0i = -kHalf;
+  // B = exp(i*pi/4) H S^dagger maps Y eigenstates to the Z basis: B^dagger Z B = Y.
+  const double c0i = kHalf;
   const double c1r = kHalf;
-  const double c1i = kHalf;
+  const double c1i = -kHalf;
 
   #ifdef NWQSIM_USE_OPENMP
   #pragma omp parallel for schedule(static) if (dimension_ >= kParallelThreshold)
@@ -291,9 +292,9 @@ void statevector_cpu::apply_y_basis_backward(std::size_t qubit) {
   const std::size_t block = static_cast<std::size_t>(1) << qubit;
   const std::size_t stride = block << 1;
   const double c0r = kHalf;
-  const double c0i = kHalf;
+  const double c0i = -kHalf;
   const double c1r = kHalf;
-  const double c1i = -kHalf;
+  const double c1i = kHalf;
 
   #ifdef NWQSIM_USE_OPENMP
   #pragma omp parallel for schedule(static) if (dimension_ >= kParallelThreshold)
@@ -428,32 +429,11 @@ std::complex<double> statevector_cpu::expectation(const pauli_term& term) const 
     const double a1_r = state_real_[idx1];
     const double a1_i = state_imag_[idx1];
 
-    double v0;
-    double v1;
-
-    if (odd_y) {
-      v0 = -a1_i * a0_r + a0_i * a1_r;
-      v1 = -a0_i * a1_r + a1_i * a0_r;
-    } else {
-      v0 = a1_r * a0_r + a1_i * a0_i;
-      v1 = a1_r * a0_r + a0_i * a1_i;
-    }
-
-    v0 *= sign;
-    v1 *= sign;
-
-    double contrib = v0;
-    if (__builtin_popcountll(idx0 & z_mask) & 1) {
-      contrib = -contrib;
-    }
-
-    if (__builtin_popcountll(idx1 & z_mask) & 1) {
-      contrib -= v1;
-    } else {
-      contrib += v1;
-    }
-
-    expectation_value += contrib;
+    // The pair contributes 2 Re(conj(a1) * i^y_count * (-1)^parity * a0).
+    const double overlap = odd_y ? a0_r * a1_i - a0_i * a1_r
+                                 : a0_r * a1_r + a0_i * a1_i;
+    const double pair = 2.0 * sign * overlap;
+    expectation_value += (__builtin_popcountll(idx0 & z_mask) & 1) ? -pair : pair;
   }
 
   return term.coefficient * expectation_value;

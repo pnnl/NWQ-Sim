@@ -7,15 +7,15 @@ for UCCSD ansätze, ADAPT-VQE, and GPU acceleration.
 
 Key Features:
 - UCCSD and ADAPT-VQE algorithms
-- GPU acceleration via CUDA
+- GPU acceleration via CUDA or HIP
 - Integration with SciPy optimizers
 - Efficient Jordan-Wigner transformation
-- Thread-safe energy evaluation
+- Energy evaluation for external optimizers (EnergyEvaluator)
 
 Basic Usage:
     >>> import nwqsim_vqe as vqe
     >>> # Load Hamiltonian and run VQE
-    >>> result = vqe.run_vqe("h2.txt", n_electrons=2)
+    >>> result = vqe.run_from_file("vqe/example_hamiltonians/H2_2_1.2_xacc.hamil", n_electrons=2)
     >>> print(f"Ground state energy: {result.energy}")
 """
 
@@ -142,11 +142,14 @@ def system(
     n_spatial_orbitals : int
         Number of spatial molecular orbitals.
     n_electrons : int
-        Total number of electrons.
+        Total number of electrons. The UCCSD reference is closed-shell with
+        n_electrons // 2 doubly occupied spatial orbitals, so give an even count.
     xacc_indexing : bool, default=True
         Use XACC orbital ordering convention.
     nuclear_repulsion : float, default=0.0
-        Nuclear repulsion energy offset.
+        Constant energy offset kept as System.constant_energy for reference.
+        Energies take the constant term from the Hamiltonian terms, not from
+        this value.
         
     Returns
     -------

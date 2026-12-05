@@ -155,15 +155,6 @@ namespace vqe
       std::size_t last_print_eval = 0;
     };
 
-    // Helper function to check if optimizer needs gradients based on algorithm name
-    inline bool optimizer_needs_gradient(nlopt::algorithm algo)
-    {
-      const std::string name = nlopt_algorithm_name(static_cast<nlopt_algorithm>(algo));
-      // Check if algorithm name contains "derivative" (not "no-derivative")
-      // Naming: NLOPT_{G/L}{D/N}_* where D=derivative-based, N=no-derivative
-      return (name.find("derivative-based") != std::string::npos);
-    }
-
     template <typename Backend>
     struct objective_context
     {
@@ -174,10 +165,10 @@ namespace vqe
       double *apply_time = nullptr;
       double *expectation_time = nullptr;
       iteration_logger *logger = nullptr;
-      bool compute_gradient = false;
       bool use_spsa_gradient = false;  // Use SPSA-style gradient estimation
       std::mt19937 *rng = nullptr;     // Random number generator for SPSA
-      double gradient_step = 1e-5;     // Forward-difference step size
+      double gradient_step = 1e-5;     // Finite-difference step h
+      bool central_difference = true;  // x+-h (O(h^2) error) when true, x+h (O(h) error) when false
     };
 
     template <typename Backend>
@@ -207,8 +198,11 @@ namespace vqe
       const auto expect_stop = std::chrono::steady_clock::now();
       ++(*ctx->eval_count);
 
-      // Compute gradients if needed (for derivative-based optimizers like LD_LBFGS)
-      if (ctx->compute_gradient && !grad.empty())
+      // NLopt passes a non-empty `grad` only when the algorithm uses the gradient at
+      // this point. Leave `grad` untouched otherwise: NLopt's C++ wrapper reuses that
+      // empty vector, and filling it would make every later call compute an unused
+      // finite-difference gradient.
+      if (!grad.empty())
       {
         if (ctx->use_spsa_gradient && ctx->rng != nullptr)
         {
@@ -268,21 +262,31 @@ namespace vqe
           {
             const double x_original = x[i];
 
-            // Forward difference: grad[i] = [E(x + ε) - E(x)] / ε
             circuit.set_parameter(i, x_original + epsilon);
             ctx->backend->reset();
             ctx->backend->apply(ctx->ansatz->get_circuit());
             const double energy_plus = ctx->backend->expectation(*ctx->terms).real();
             ++(*ctx->eval_count);
 
-            grad[i] = (energy_plus - expectation) / epsilon;
+            if (ctx->central_difference)
+            {
+              // [E(x + h) - E(x - h)] / 2h. Its O(h^2) error stays below the true gradient
+              // near a minimum, where the O(h) forward error can stall LD_LBFGS's line search.
+              circuit.set_parameter(i, x_original - epsilon);
+              ctx->backend->reset();
+              ctx->backend->apply(ctx->ansatz->get_circuit());
+              const double energy_minus = ctx->backend->expectation(*ctx->terms).real();
+              ++(*ctx->eval_count);
+              grad[i] = (energy_plus - energy_minus) / (2.0 * epsilon);
+            }
+            else
+            {
+              // [E(x + h) - E(x)] / h, one evaluation per parameter instead of two.
+              grad[i] = (energy_plus - expectation) / epsilon;
+            }
             circuit.set_parameter(i, x_original);
           }
         }
-      }
-      else
-      {
-        grad.assign(x.size(), 0.0);
       }
 
       if (ctx->apply_time != nullptr)
@@ -313,22 +317,24 @@ namespace vqe
         throw std::runtime_error("UCCSDmin ansatz has zero parameters for this system");
       }
 
+      // Check the input before the backend allocates its 2^n-amplitude state.
+      if (!options.initial_parameters.empty() && options.initial_parameters.size() != param_count)
+      {
+        throw std::invalid_argument("initial_parameters has " + std::to_string(options.initial_parameters.size()) +
+                                    " values, but the ansatz has " + std::to_string(param_count) +
+                                    " independent amplitudes (excitations related by symmetry share one, for any number of Trotter steps)");
+      }
+
       Backend backend(ansatz.get_circuit().num_qubits());
 
       std::vector<double> parameters(param_count, 0.0);
-      if (options.initial_parameters.size() == param_count)
+      if (!options.initial_parameters.empty())
       {
         parameters = options.initial_parameters;
         if (options.verbose)
         {
           std::cout << "[vqe] Using custom initial parameters (" << param_count << " values)" << std::endl;
         }
-      }
-      else if (options.verbose && !options.initial_parameters.empty())
-      {
-        std::cout << "[vqe] Warning: Initial parameters size mismatch (got "
-                  << options.initial_parameters.size() << ", need " << param_count
-                  << "). Using zeros." << std::endl;
       }
 
       if (options.verbose)
@@ -400,15 +406,14 @@ namespace vqe
       std::size_t eval_count = 0;
       double apply_time = 0.0;
       double expectation_time = 0.0;
-      const bool needs_grad = optimizer_needs_gradient(options.optimizer);
 
       // Honor --seed for reproducibility.
       const unsigned rng_seed = options.random_seed.has_value() ? *options.random_seed
                                                                 : static_cast<unsigned>(std::random_device{}());
       std::mt19937 rng(rng_seed);
       objective_context<Backend> context{&ansatz, &backend, &pauli_terms, &eval_count, &apply_time, &expectation_time, &logger,
-                                          needs_grad, options.use_spsa_gradient, &rng,
-                                          options.gradient_step};
+                                          options.use_spsa_gradient, &rng,
+                                          options.gradient_step, options.central_difference};
       opt.set_min_objective(objective_function_impl<Backend>, &context);
 
       double min_value = 0.0;
