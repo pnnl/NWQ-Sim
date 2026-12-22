@@ -198,11 +198,11 @@ __device__ double parity(unsigned long long num)
 
 
 
-__global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const int offset)
+__global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const unsigned long long offset)
 {
     extern __shared__ double sdata[]; // Shared memory to store partial sums
     int tid = threadIdx.x;
-    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto index = 1ULL * blockIdx.x * blockDim.x + threadIdx.x;
     double temp_sum = 0.0;
 
     // Each thread computes its part
@@ -234,17 +234,17 @@ __global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *
     }
 }
 
-__global__ void gpu_exp_z_bits(const size_t *in_bits, size_t in_bits_size, const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const int offset)
+__global__ void gpu_exp_z_bits(const size_t *in_bits, size_t in_bits_size, const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const unsigned long long offset)
 {
     extern __shared__ double sdata[]; // Shared memory to store partial sums
     int tid = threadIdx.x;
-    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto index = 1ULL * blockIdx.x * blockDim.x + threadIdx.x;
     double temp_sum = 0.0;
 
     // Each thread computes its part
     if (index < dim)
     {
-        bool parityVal = hasEvenParity(index + offset, in_bits, in_bits_size);
+        bool parityVal = !hasEvenParity(index + offset, in_bits, in_bits_size);
 
         double magnitude_sq = sv_real[index] * sv_real[index] + sv_imag[index] * sv_imag[index];
         temp_sum += (parityVal ? -1.0 : 1.0) * magnitude_sq;

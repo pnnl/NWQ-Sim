@@ -199,6 +199,7 @@ static int run_qasm(int argc, char **argv)
         return EXIT_SUCCESS;
     }
 
+    qasm_parser::History sv_history, dm_history;
     auto execute = [&](const std::string &target, const std::string &method, const std::string &prefix)
     {
         auto state = BackendManager::create_state(target, parser.num_qubits(), method);
@@ -207,7 +208,8 @@ static int run_qasm(int argc, char **argv)
         state->print_config(method);
         const bool need_state = is_qobj || !dump_file.empty() || report_fidelity;
         std::unique_ptr<map<string, IdxType>> counts(
-            parser.execute(state, init_file, init_format, total_shots, need_state, report_fidelity));
+            parser.execute(state, init_file, init_format, total_shots, need_state, report_fidelity,
+                           report_fidelity ? (method == "sv" ? &sv_history : &dm_history) : nullptr));
         print_result(is_qobj, counts.get(), state, total_shots, prefix);
         return state;
     };
@@ -238,7 +240,18 @@ static int run_qasm(int argc, char **argv)
     if (!dump_file.empty())
         state->dump_res_state(dump_file);
     if (report_fidelity)
+    {
+        // Only rank zero has the single-device SV reference for NVGPU_MPI.
+        // Reject different final-shot histories together, before fidelity().
+        if (parser.has_mid_measurements())
+            load_inputs(backend, [&] {
+                if (reference && sv_history != dm_history)
+                    throw std::invalid_argument("--fidelity cannot compare different last-shot measurement histories");
+            });
+        if (!dm_history.empty())
+            safe_print("Conditional on the last shot's mid-circuit measurement history.\n");
         safe_print("State Fidelity: %e\n", state->fidelity(reference));
+    }
     return EXIT_SUCCESS;
 }
 

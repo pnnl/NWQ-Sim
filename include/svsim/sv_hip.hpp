@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
-#include "../private/gpu_state.cuh"
+#include "../private/sv_reset_gpu.cuh"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -112,7 +112,7 @@ namespace NWQSim
 
         reset::Slice reset_slice() override
         {
-            return {sv_real, sv_imag, dim, 0, rng, false, false, true, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
+            return {sv_real, sv_imag, dim, 0, rng, false, nullptr, &reset::gpu, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
         }
 
         void set_seed(IdxType seed) override
@@ -155,7 +155,7 @@ namespace NWQSim
             bool split_reset = false;
             auto cpu_vec = fuse_circuit_sv(circuit, &split_reset);
             if (split_reset)
-                return sim_reset_trajectory(circuit);
+                return reset::gpu_trajectory(*this, circuit, results);
             IdxType n_measures = prepare_measure(circuit->get_gates());
 
             if (cpu_vec.empty())
@@ -365,7 +365,10 @@ namespace NWQSim
             }
 
             if (n_slots == 0)
+            {
+                SAFE_FREE_HOST_HIP(results);
                 return 0;
+            }
 
             // Prepare randoms and results memory
             SAFE_FREE_HOST_HIP(results);
@@ -485,67 +488,24 @@ namespace NWQSim
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
             // ValType *m_real = m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType stride = blockDim.x * gridDim.x;
+            const IdxType n = IdxType{1} << n_qubits;
+            for (IdxType i = tid; i < n; i += stride)
+                m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
+            measurement::reduce_pair(grid, m_real, n, mask, tid, stride);
+            const double p0 = m_real[0], p1 = m_real[mask];
+            const bool one = p1 > 0 && (p0 == 0 || rand * (p0 + p1) < p1);
+            const double scale = 1.0 / sqrt(one ? p1 : p0);
+            for (IdxType i = tid; i < dim; i += stride)
             {
-                if ((i & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-            BARR_HIP;
-
-            // Parallel reduction
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                {
-                    m_real[i] += m_real[i + k];
-                }
-                BARR_HIP;
-            }
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            const bool measured_one = rand < prob_of_one;
-            if (measured_one)
-            {
-                ValType factor = 1. / sqrt(prob_of_one);
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                    else
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                }
-            }
-            else
-            {
-                ValType factor = 1. / sqrt(1. - prob_of_one);
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
+                const bool keep = bool((i) & mask) == one;
+                sv_real[i] = keep ? sv_real[i] * scale : 0;
+                sv_imag[i] = keep ? sv_imag[i] * scale : 0;
             }
             if (tid == 0)
-                results_gpu[cur_index] = measured_one;
-            BARR_HIP;
+                results_gpu[cur_index] = one;
+            grid.sync();
         }
 
         __device__ __inline__ void MA_GATE(const IdxType repetition, const IdxType cur_index)

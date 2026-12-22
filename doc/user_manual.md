@@ -399,7 +399,18 @@ frontend visits at most min(2^R, S) leaves for R binary splits along
 a path. It saves a sibling in a spare half-vector when the suffix
 leaves that storage intact. Otherwise it replays the prefix using the
 recorded outcomes. Circuits with intermediate measurements already
-run one trajectory per shot.
+run one trajectory per shot. In that path, stochastic RESET uses a
+separate reproducible random stream derived from the simulator seed.
+This changes older seeded trajectories with RESET but leaves the random
+draws for explicit measurements aligned with the density-matrix run.
+Repeated calibrated readouts of the same wire are separate events.
+
+With intermediate measurements, `--fidelity` compares the final states
+conditioned on the last shot's ordered measurement history. It rejects
+different histories even if later writes made the classical registers
+identical. It does not estimate ensemble fidelity. With `--fidelity`,
+`--dump_file` writes the density matrix. An ordinary statevector dump
+or Qobj amplitude list retains the sampled branch's global phase.
 
 Density-matrix simulation adds the 11 block of the reset wire to its
 00 block and clears the other three blocks. The resulting state can be

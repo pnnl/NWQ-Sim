@@ -58,7 +58,7 @@ namespace NWQSim
 #pragma omp parallel for reduction(+ : result)
             for (unsigned long long i = 0; i < dim; ++i)
             {
-                bool parity = __builtin_parity(i);
+                bool parity = __builtin_parityll(i);
                 result += (parity ? -1.0 : 1.0) * (sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i]);
             }
 
@@ -272,71 +272,37 @@ namespace NWQSim
 
         void M_GATE(const IdxType qubit) override
         {
-            IdxType mask = ((IdxType)1 << qubit);
-
-#pragma omp for schedule(auto)
-            for (IdxType i = 0; i < ((IdxType)1 << n_qubits); i++)
+            // Store two partial masses per nonempty range in the existing
+            // scratch plane. A single thread owns the RNG and the result.
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType ranges = std::min<IdxType>(half_dim, omp_get_num_threads());
+            const IdxType t = omp_get_thread_num();
+            const IdxType begin = dim * t / ranges, end = dim * (t + 1) / ranges;
+            if (t < ranges)
             {
-                if ((i & mask) == 0)
-                    m_real[i] = 0.;
-                else
-                    m_real[i] = (sv_real[i] * sv_real[i]) + (sv_imag[i] * sv_imag[i]); // square
+                const auto w = measurement::bit_weights(sv_real + begin, sv_imag + begin, end - begin,
+                                                    begin, mask);
+                m_real[2 * t] = w.other;
+                m_real[2 * t + 1] = w.selected;
             }
-            BARR;
-
-            for (IdxType k = half_dim; k > 0; k >>= 1)
-            {
-#pragma omp for schedule(auto)
-                for (IdxType i = 0; i < k; i++)
-                {
-                    m_real[i] += m_real[i + k];
-                }
-                BARR;
-            }
-            ValType prob_of_one = m_real[0];
-            // The recorded outcome also selects the branch every worker normalizes.
+#pragma omp barrier
 #pragma omp single
             {
+                measurement::Weights w;
+                for (IdxType j = 0; j < ranges; ++j)
+                {
+                    w.other += m_real[2 * j];
+                    w.selected += m_real[2 * j + 1];
+                }
                 SAFE_FREE_HOST(results);
                 SAFE_ALOC_HOST(results, sizeof(IdxType));
-                results[0] = uni_dist(rng) < prob_of_one;
+                results[0] = w.draw(uni_dist(rng));
+                m_real[0] = 1.0 / std::sqrt(results[0] ? w.selected : w.other);
             }
-            if (results[0])
-            {
-                ValType normalize_factor = sqrt(prob_of_one);
-#pragma omp for schedule(auto)
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] = 0.;
-                        sv_imag[i] = 0.;
-                    }
-                    else
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                }
-            }
-            else
-            {
-#pragma omp for schedule(auto)
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    ValType normalize_factor = sqrt(1.0 - prob_of_one);
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
+            if (t < ranges)
+                measurement::collapse(sv_real + begin, sv_imag + begin, end - begin,
+                                      begin, mask, results[0], m_real[0]);
+#pragma omp barrier
         }
 
         //============== MA Gate (Measure all qubits in Pauli-Z) ================

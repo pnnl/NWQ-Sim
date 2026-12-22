@@ -617,42 +617,23 @@ namespace NWQSim
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
 
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < ((IdxType)1 << (n_qubits)); i += blockDim.x * gridDim.x)
-            {
-                const ValType val = LOCAL_G_HIP(dm_real, (i << (n_qubits)) + i);
-                if ((i & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = abs(val);
-            }
-            grid.sync();
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                    m_real[i] += m_real[i + k];
-                grid.sync();
-            }
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-            ValType rand = randoms_gpu[cur_index];
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType stride = blockDim.x * gridDim.x;
+            const IdxType n = IdxType{1} << n_qubits;
+            for (IdxType i = tid; i < n; i += stride)
+                m_real[i] = abs(dm_real[(i << n_qubits) + i]);
+            measurement::reduce_pair(grid, m_real, n, mask, tid, stride);
+            const double p0 = m_real[0], p1 = m_real[mask];
+            const double rand = randoms_gpu[cur_index];
+            const bool one = p1 > 0 && (p0 == 0 || rand * (p0 + p1) < p1);
             if (tid == 0)
             {
-                if (rand < prob_of_one)
-                {
-                    gm_real[15] = 1.0 / prob_of_one;
-                }
-                else
-                {
-                    gm_real[0] = 1.0 / (1.0 - prob_of_one);
-                }
+                gm_real[one ? 15 : 0] = 1.0 / (one ? p1 : p0);
+                results_gpu[cur_index] = one;
             }
-            BARR_HIP;
+            grid.sync();
             C2_GATE(gm_real, gm_imag, qubit, qubit + n_qubits);
-            BARR_HIP;
-            if (tid == 0)
-                results_gpu[cur_index] = (rand < prob_of_one ? 1 : 0);
+            grid.sync();
         }
 
         __device__ __inline__ void MA_GATE(const IdxType repetition, const IdxType cur_index)

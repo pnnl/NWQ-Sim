@@ -1,8 +1,8 @@
 #pragma once
 
 #include "../state.hpp"
-#include "../private/gpu_state.cuh"
-#include "../private/mpi_state_io.hpp"
+#include "../private/sv_reset_gpu.cuh"
+#include "../private/mpi_reset.hpp"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -146,7 +146,7 @@ namespace NWQSim
 
         reset::Slice reset_slice() override
         {
-            return {sv_real, sv_imag, m_gpu, i_proc, rng, false, true, true, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
+            return {sv_real, sv_imag, m_gpu, i_proc, rng, false, &reset::mpi, &reset::gpu, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
         }
 
         void set_seed(IdxType seed) override
@@ -188,13 +188,16 @@ namespace NWQSim
         {
             IdxType origional_gates = circuit->num_gates();
             if (origional_gates == 0)
+            {
+                SAFE_FREE_HOST_CUDA(results);
                 return;
+            }
 
             assert(circuit->num_qubits() == n_qubits);
             bool split_reset = false;
             auto gates = fuse_circuit_sv(circuit, &split_reset);
             if (split_reset)
-                return sim_reset_trajectory(circuit);
+                return reset::gpu_trajectory(*this, circuit, results);
             IdxType n_measures = prepare_measure(circuit->get_gates());
             std::vector<double> sim_times;
             double sim_time;
@@ -208,7 +211,7 @@ namespace NWQSim
                 if (!n_gates)
                     return;
                 copy_gates_to_gpu(gates);
-                device_state = gpu_state::device_copy(this, sizeof(*this));
+                device_state = gpu_state::device_copy(this, sizeof(SV_CUDA_MPI));
 
                 cudaDeviceProp deviceProp;
                 int numBlocksPerSm;
@@ -420,9 +423,9 @@ namespace NWQSim
                     n_measures += g.repetition;
             }
 
+            SAFE_FREE_HOST_CUDA(results);
             if (n_measures > 0)
             {
-                SAFE_FREE_HOST_CUDA(results);
                 SAFE_FREE_HOST_CUDA(randoms);
                 SAFE_FREE_GPU(randoms_gpu);
                 if (results_gpu)
@@ -1253,80 +1256,50 @@ namespace NWQSim
 
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            const IdxType per_pe_work = ((dim) >> (gpu_scale));
-            // ValType *m_real = m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-            {
-                IdxType idx = (i_proc)*per_pe_work + i;
-                if ((idx & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType stride = blockDim.x * gridDim.x;
+            for (IdxType i = tid; i < m_gpu; i += stride)
+                m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
             BARR_NVSHMEM;
-
-            // Parallel reduction
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
+            // Leave the measured axis intact. The two roots are at global
+            // indices zero and mask, even when the latter is a remote PE.
+            for (IdxType k = dim / 2; k; k >>= 1)
             {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
+                if (k == mask)
+                    continue;
+                const IdxType work = k < mask ? 2 * k : k;
+                for (IdxType j = tid; j < work; j += stride)
                 {
-                    IdxType local_gpu = i >> (lg2_m_gpu);
-                    if (local_gpu == i_proc)
-                    {
-                        IdxType local_idx = i & (m_gpu - 1);
-                        m_real[local_idx] += PGAS_G(m_real, i + k);
-                    }
+                    const IdxType i = j < k ? j : mask + j - k;
+                    if ((i >> lg2_m_gpu) == i_proc)
+                        m_real[i & (m_gpu - 1)] += k < m_gpu ? m_real[(i + k) & (m_gpu - 1)]
+                                                             : PGAS_G(m_real, i + k);
                 }
-                BARR_NVSHMEM;
+                if (k < m_gpu)
+                    grid.sync();
+                else
+                    BARR_NVSHMEM;
             }
-
-            if (tid == 0 && i_proc != 0)
-                m_real[0] = PGAS_G(m_real, 0);
-            grid.sync();
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            const bool measured_one = rand < prob_of_one;
-            if (measured_one)
+            // Local reductions may finish at different times across PEs.
+            BARR_NVSHMEM;
+            // Do not overwrite either root while other PEs fetch it.
+            if (tid == 0)
             {
-                ValType factor = 1. / sqrt(prob_of_one);
-                for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                    else
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                }
+                m_imag[0] = PGAS_G(m_real, 0);
+                m_imag[1] = PGAS_G(m_real, mask);
             }
-            else
+            grid.sync();
+            const double p0 = m_imag[0], p1 = m_imag[1];
+            const bool one = p1 > 0 && (p0 == 0 || rand * (p0 + p1) < p1);
+            const double scale = 1.0 / sqrt(one ? p1 : p0);
+            for (IdxType i = tid; i < m_gpu; i += stride)
             {
-                ValType factor = 1. / sqrt(1. - prob_of_one);
-                for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
+                const bool keep = bool((sv_offset + i) & mask) == one;
+                sv_real[i] = keep ? sv_real[i] * scale : 0;
+                sv_imag[i] = keep ? sv_imag[i] * scale : 0;
             }
             if (tid == 0)
-                results_gpu[cur_index] = measured_one;
+                results_gpu[cur_index] = one;
             BARR_NVSHMEM;
         }
 

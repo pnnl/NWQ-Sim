@@ -41,9 +41,13 @@ public:
 
     void print_metrics();
     IdxType num_qubits();
+    bool has_mid_measurements() const { return multi_shot && !measure_all; }
 
+    // Instruction addresses identify positions, including conditional bodies.
+    // Both runs use the same immutable parsed instructions.
+    using History = vector<pair<const qasm_gate *, IdxType>>;
     map<string, IdxType> *execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
-                                  IdxType repetition, bool need_state = true, bool fidelity = false);
+                                  IdxType repetition, bool need_state = true, bool fidelity = false, History *history = nullptr);
 
 private:
     /* data */
@@ -59,6 +63,8 @@ private:
     vector<token> cur_inst;
 
     bool has_reset = false;
+    std::unique_ptr<std::mt19937> reset_rng;
+    History *record = nullptr;
     bool check_reset_reference = false;
     bool multi_shot = false;
     bool measure_all = true;
@@ -86,7 +92,7 @@ private:
 
     void classify_measurements();
 
-    void execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, qasm_gate gate);
+    void execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, const qasm_gate &gate);
     IdxType *sub_execute(shared_ptr<QuantumState> state, std::string init_path, std::string init_format, IdxType repetition);
 
     void dump_defined_gates();
@@ -773,13 +779,13 @@ void print_gate(qasm_gate gate, bool indent = false)
 
 void qasm_parser::dump_gates()
 {
-    for (auto gate : *list_gates)
+    for (const auto &gate : *list_gates)
     {
         if (gate.name == IF)
         {
             cout << gate.name << " " << gate.creg_name << " == " << gate.if_creg_val << ":\n";
 
-            for (auto c_gate : *gate.conditional_inst)
+            for (const auto &c_gate : *gate.conditional_inst)
             {
                 print_gate(c_gate, true);
             }
@@ -801,11 +807,16 @@ void qasm_parser::classify_measurements()
     {
         if (it->name == MEASURE)
         {
-            it->final_measurements = final_measurements;
+            // A second calibrated readout of the same wire is a new event.
+            // Only the last can be folded into the terminal readout mask.
+            const auto wire = it->measured_qubit_index;
+            const bool repeated = Config::ENABLE_NOISE && wire >= 0 && wire < 64 &&
+                                  (terminal_readout & (uint64_t{1} << wire));
+            it->final_measurements = final_measurements && !repeated;
 
             // Measured classical registers are the output (don't measure all qubits)
             measure_all = false;
-            if (final_measurements)
+            if (it->final_measurements)
             {
                 if (it->measured_qubit_index >= 0 && it->measured_qubit_index < 64)
                     terminal_readout |= uint64_t{1} << it->measured_qubit_index;
@@ -835,13 +846,25 @@ void qasm_parser::classify_measurements()
 }
 
 map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
-                                            IdxType repetition, bool need_state, bool fidelity)
+                                            IdxType repetition, bool need_state, bool fidelity, History *history)
 {
     if (repetition < 1)
         throw std::invalid_argument("--shots must be positive");
+    record = nullptr;
+    check_reset_reference = false;
+    if (history)
+        history->clear();
     if (has_reset)
     {
-        check_reset_reference = fidelity && state->sim_type == SimType::SV;
+        reset_rng.reset();
+        if (multi_shot && state->sim_type == SimType::SV)
+        {
+            // Derive once from a copy of the backend's already synchronized
+            // generator (including set_seed). Leave all explicit draws intact.
+            auto source = state->reset_slice().rng;
+            std::seed_seq seed{0x52455345u, static_cast<unsigned>(source()), static_cast<unsigned>(source())};
+            reset_rng = std::make_unique<std::mt19937>(seed);
+        }
         if (!multi_shot && state->sim_type == SimType::SV)
         {
             auto circuit = std::make_shared<Circuit>(num_qubits());
@@ -862,6 +885,11 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
         auto counts = std::make_unique<map<string, IdxType>>();
         for (IdxType i = 0; i < repetition; i++)
         {
+            if (fidelity && i == repetition - 1)
+            {
+                record = history;
+                check_reset_reference = reset_rng != nullptr;
+            }
             IdxType *sub_result = sub_execute(state, initpath, init_format, 1);
             string key = convert_outcome(sub_result[0], list_cregs);
             if (key.size() > 0)
@@ -874,7 +902,10 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
     if (multi_shot)
     {
         for (IdxType i = 0; i < repetition; i++)
+        {
+            check_reset_reference = fidelity && reset_rng && i == repetition - 1;
             ++result_dict[sub_execute(state, initpath, init_format, 1)[0]];
+        }
     }
     else
     {
@@ -905,7 +936,7 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
     }
 
     std::shared_ptr<NWQSim::Circuit> circuit = std::make_shared<Circuit>(num_qubits());
-    for (auto gate : *list_gates)
+    for (const auto &gate : *list_gates)
     {
         if (gate.name == IF)
         {
@@ -913,7 +944,7 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
 
             if (creg.val == gate.if_creg_val)
             {
-                for (auto c_gate : *gate.conditional_inst)
+                for (const auto &c_gate : *gate.conditional_inst)
                     execute_gate(state, circuit, c_gate);
             }
         }
@@ -929,7 +960,7 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
     return state->get_results();
 }
 
-void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, qasm_gate gate)
+void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, const qasm_gate &gate)
 {
     auto gate_name = gate.name;
     auto params = gate.params;
@@ -944,6 +975,8 @@ void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<N
             circuit->M(gate.measured_qubit_index);
             state->sim(circuit);
             IdxType result = state->get_results()[0];
+            if (record)
+                record->emplace_back(&gate, result);
             circuit->clear();
 
             list_cregs.at(gate.creg_name).val = modifyBit(list_cregs.at(gate.creg_name).val, gate.creg_index, result);
@@ -1013,17 +1046,17 @@ void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<N
     {
         if (qubits.size() != 1 || qubits[0] < 0 || qubits[0] >= num_qubits())
             throw std::invalid_argument("RESET requires one valid qubit");
-        if (multi_shot && check_reset_reference)
+        if (reset_rng)
         {
             if (!circuit->is_empty())
             {
                 state->sim(circuit);
                 circuit->clear();
             }
-            if (!state->reset_slice().pure_after(IdxType{1} << qubits[0]))
-                throw std::invalid_argument("--fidelity has no unique pure reference after an entangled RESET");
+            state->reset_slice().reset_one(IdxType{1} << qubits[0], *reset_rng, check_reset_reference);
         }
-        circuit->RESET(qubits[0]);
+        else
+            circuit->RESET(qubits[0]);
     }
     else if (gate_name == "SWAP")
         circuit->SWAP(qubits[0], qubits[1]);
@@ -1072,7 +1105,7 @@ qasm_parser::~qasm_parser()
 {
     if (list_gates != NULL)
     {
-        for (auto gate : *list_gates)
+        for (const auto &gate : *list_gates)
             if (gate.name == IF)
                 delete gate.conditional_inst;
         delete list_gates;

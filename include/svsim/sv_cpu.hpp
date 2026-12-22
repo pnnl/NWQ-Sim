@@ -157,7 +157,7 @@ namespace NWQSim
 
             for (unsigned long long i = 0; i < dim; ++i)
             {
-                bool parity = __builtin_parity(i);
+                bool parity = __builtin_parityll(i);
                 result += (parity ? -1.0 : 1.0) * (sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i]);
             }
 
@@ -393,52 +393,12 @@ namespace NWQSim
         {
             SAFE_FREE_HOST(results);
             SAFE_ALOC_HOST(results, sizeof(IdxType));
-            memset(results, 0, sizeof(IdxType));
-
-            IdxType mask = ((IdxType)1 << qubit);
-            ValType prob_of_one = 0;
-
-            auto rand = uni_dist(rng);
-            for (IdxType i = 0; i < ((IdxType)1 << n_qubits); i++)
-            {
-                if ((i & mask) != 0)
-                    prob_of_one += (sv_real[i] * sv_real[i]) + (sv_imag[i] * sv_imag[i]); // square
-            }
-            if (rand < prob_of_one)
-            {
-                ValType normalize_factor = sqrt(prob_of_one);
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] = 0.;
-                        sv_imag[i] = 0.;
-                    }
-                    else
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                }
-            }
-            else
-            {
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    ValType normalize_factor = sqrt(1.0 - prob_of_one);
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            results[0] = rand < prob_of_one ? 1 : 0;
+            const IdxType mask = IdxType{1} << qubit;
+            const auto w = measurement::bit_weights(sv_real, sv_imag, dim, 0, mask);
+            const bool one = w.draw(uni_dist(rng));
+            results[0] = one;
+            measurement::collapse(sv_real, sv_imag, dim, 0, mask, one,
+                                  1.0 / std::sqrt(one ? w.selected : w.other));
         }
 
         //============== MA Gate (Measure all qubits in Pauli-Z) ================

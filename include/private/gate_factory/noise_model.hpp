@@ -215,9 +215,10 @@ namespace NWQSim
             std::transform(mod_op.begin(), mod_op.end(), mod_op.begin(), ::tolower);
             std::transform(mod_noise.begin(), mod_noise.end(), mod_noise.begin(), ::tolower);
 
+            if (mod_op != "scale" && mod_op != "set" && mod_op != "reset")
+                throw std::invalid_argument("Unknown noise modification: " + mod_op);
             std::string keyword;     // This will hold the relevant keyword for qubit or gate parameters
             bool is_gate = false;    // Whether the modification is for a gate or not
-            bool is_2q_gate = false; // Whether the gate is a 2-qubit gate or not
             std::string gate_name;   // To store the gate name for gate-related noise
 
             // Determine the correct keyword based on mod_noise
@@ -241,106 +242,54 @@ namespace NWQSim
             {
                 keyword = PROB_MEAS1_PREP0_KEY;
             }
-            else if (mod_noise.find("_len") != std::string::npos)
+            else if (mod_noise.size() > 4 && mod_noise.compare(mod_noise.size() - 4, 4, "_len") == 0)
             {
                 // Extract gate name before "_len" and set keyword to "gate_lens"
-                gate_name = mod_noise.substr(0, mod_noise.find("_len"));
+                gate_name = mod_noise.substr(0, mod_noise.size() - 4);
                 keyword = GATE_LENS_KEY;
                 is_gate = true;
             }
-            else if (mod_noise.find("_err") != std::string::npos)
+            else if (mod_noise.size() > 4 && mod_noise.compare(mod_noise.size() - 4, 4, "_err") == 0)
             {
                 // Extract gate name before "_err" and set keyword to "gate_errs"
-                gate_name = mod_noise.substr(0, mod_noise.find("_err"));
+                gate_name = mod_noise.substr(0, mod_noise.size() - 4);
                 keyword = GATE_ERRS_KEY;
                 is_gate = true;
             }
             else
             {
-                std::cerr << "Unknown noise type: " << mod_noise << std::endl;
+                throw std::invalid_argument("Unknown noise type: " + mod_noise);
+            }
+
+            auto update = [&](auto &parameters, const auto &defaults, const std::string &key) {
+                auto &entries = parameters.at(keyword);
+                auto found = entries.find(key);
+                if (found == entries.end())
+                    throw std::invalid_argument("Unknown noise parameter: " + mod_noise + " for " + key);
+                if (mod_op == "reset")
+                    found->second = defaults.at(keyword).at(key);
+                else if (mod_op == "set")
+                    found->second = value;
+                else
+                {
+                    const double scaled = found->second * value;
+                    found->second = is_gate ? std::min(scaled, 1.0) : scaled;
+                }
+            };
+
+            if (is_gate && (gate_name == "cx" || gate_name == "ecr"))
+            {
+                if (qubit_list.size() != 2)
+                    throw std::invalid_argument("Two-qubit noise modification requires two qubits");
+                update(gate_parameters, default_gate_parameters, get_gate_name(gate_name, qubit_list[1], qubit_list[0]));
                 return;
             }
-
-            if (is_gate) // Gate noise (either 1-qubit or 2-qubit)
+            for (auto qubit : qubit_list)
             {
-                is_2q_gate = (gate_name == "cx" || gate_name == "ecr"); // Check if the gate is a 2-qubit gate
-                if (is_2q_gate)
-                    assert(qubit_list.size() == 2);
-
-                if (is_2q_gate) // case 1: two-qubit gate
-                {
-                    IdxType q1 = qubit_list[1]; // target
-                    IdxType q2 = qubit_list[0]; // ctrl
-                    std::string gate_key = get_gate_name(gate_name, q1, q2);
-
-                    // Perform the operation
-                    if (mod_op == "scale")
-                    {
-                        // cap the scaled value to 1.0
-                        gate_parameters[keyword][gate_key] = std::min(value * gate_parameters[keyword][gate_key], 1.0);
-                    }
-                    else if (mod_op == "set")
-                    {
-                        gate_parameters[keyword][gate_key] = value;
-                    }
-                    else if (mod_op == "reset")
-                    {
-                        gate_parameters[keyword][gate_key] = default_gate_parameters[keyword][gate_key];
-                    }
-                    else
-                    {
-                        std::cerr << "Unknown two-qubit gate modification operation: " << mod_op << std::endl;
-                    }
-                }
-                else // case 2: single-qubit gate
-                {
-                    for (auto qubit : qubit_list)
-                    {
-                        std::string gate_key = get_gate_name(gate_name, qubit, -1);
-
-                        // Perform the operation
-                        if (mod_op == "scale")
-                        {
-                            gate_parameters[keyword][gate_key] = std::min(gate_parameters[keyword][gate_key] * value, 1.0);
-                        }
-                        else if (mod_op == "set")
-                        {
-                            gate_parameters[keyword][gate_key] = value;
-                        }
-                        else if (mod_op == "reset")
-                        {
-                            gate_parameters[keyword][gate_key] = default_gate_parameters[keyword][gate_key];
-                        }
-                        else
-                        {
-                            std::cerr << "Unknown single-qubit gate modification operation: " << mod_op << std::endl;
-                        }
-                    }
-                }
-            }
-            else // qubit properties (T1, T2, readout, etc.)
-            {
-                for (auto qubit : qubit_list)
-                {
-                    std::string physical_qubit = get_physical_qubit(qubit);
-                    // Perform the operation
-                    if (mod_op == "scale")
-                    {
-                        qubit_parameters[keyword][physical_qubit] *= value;
-                    }
-                    else if (mod_op == "set")
-                    {
-                        qubit_parameters[keyword][physical_qubit] = value;
-                    }
-                    else if (mod_op == "reset")
-                    {
-                        qubit_parameters[keyword][physical_qubit] = default_qubit_parameters[keyword][physical_qubit];
-                    }
-                    else
-                    {
-                        std::cerr << "Unknown qubit property modification operation: " << mod_op << std::endl;
-                    }
-                }
+                if (is_gate)
+                    update(gate_parameters, default_gate_parameters, get_gate_name(gate_name, qubit, -1));
+                else
+                    update(qubit_parameters, default_qubit_parameters, get_physical_qubit(qubit));
             }
         }
 

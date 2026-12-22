@@ -66,14 +66,17 @@ namespace NWQSim
 
         // A measurement can split one shot into several calls to sim().
         // Keep modifications through those calls, until the state is reinitialized.
+        // Publish the new calibration only if the entire segment compiles.
+        // The first segment can edit its freshly loaded profile in place.
+        std::unique_ptr<NoiseModel> pending;
         if (!active_noise)
-            active_noise = std::make_unique<NoiseModel>(Config::device_noise_file, Config::device_layout_file,
-                                                        Config::device_layout_str);
-        NoiseModel &noise_model = *active_noise;
+            pending = std::make_unique<NoiseModel>(Config::device_noise_file, Config::device_layout_file,
+                                                   Config::device_layout_str);
+        auto *noise_model = pending ? pending.get() : active_noise.get();
 
-        if (n_qubits > noise_model.get_num_qubits())
+        if (n_qubits > noise_model->get_num_qubits())
         {
-            std::string msg = "Error: Circuit uses " + std::to_string(n_qubits) + " qubits, more than " + std::to_string(noise_model.get_num_qubits()) + "qubits in the device!!\n";
+            std::string msg = "Error: Circuit uses " + std::to_string(n_qubits) + " qubits, more than " + std::to_string(noise_model->get_num_qubits()) + "qubits in the device!!\n";
             throw std::logic_error(msg.c_str());
         }
 
@@ -81,7 +84,12 @@ namespace NWQSim
         {
             if (g.op_name == MOD_NOISE)
             {
-                noise_model.modify_noise(g.mod_op, g.mod_noise, g.mod_value, g.mod_qubits);
+                if (!pending)
+                {
+                    pending = std::make_unique<NoiseModel>(*active_noise);
+                    noise_model = pending.get();
+                }
+                noise_model->modify_noise(g.mod_op, g.mod_noise, g.mod_value, g.mod_qubits);
             }
             else if (g.op_name == OP::RESET)
             {
@@ -93,7 +101,7 @@ namespace NWQSim
                 // the circuit never measured, or repeat an earlier readout.
                 auto readout = [&](IdxType wire) {
                     std::complex<double> channel[4][4] = {};
-                    getMeasureSP(noise_model, channel[0], wire);
+                    getMeasureSP(*noise_model, channel[0], wire);
                     sim_dm_gates.emplace_back(OP::C2, wire, -1);
                     sim_dm_gates.back().set_gm(channel[0], 4);
                 };
@@ -112,9 +120,11 @@ namespace NWQSim
             }
             else
             {
-                sim_dm_gates.push_back(generateDMGate(noise_model, g.op_name, g.qubit, g.ctrl, g.theta));
+                sim_dm_gates.push_back(generateDMGate(*noise_model, g.op_name, g.qubit, g.ctrl, g.theta));
             }
         }
+        if (pending)
+            active_noise = std::move(pending);
         return sim_dm_gates;
     }
 

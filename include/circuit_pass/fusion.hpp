@@ -16,6 +16,7 @@
 #pragma once
 
 #include <vector>
+#include <type_traits>
 #include <cstring>
 #include <algorithm>
 
@@ -101,7 +102,7 @@ namespace NWQSim
 
         GateType SWAP(SWAP_SV);
 
-        if (sim_type == SimType::DM)
+        if constexpr (std::is_same_v<GateType, DMGate>)
             kron(SWAP_SV, SWAP_SV, SWAP, 4); // create SWAP superop for DM
 
         GateType tmp_g(get_op(2, sim_type), -1, -1);

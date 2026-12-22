@@ -434,32 +434,20 @@ namespace NWQSim
 
             ValType random = uni_dist(rng);
             IdxType mask = ((IdxType)1 << qubit);
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < ((IdxType)1 << (n_qubits)); i++)
+            measurement::Weights w;
+            for (IdxType i = 0; i < (IdxType{1} << n_qubits); ++i)
             {
-                if ((i & mask) != 0)
-                    prob_of_one += fabs(dm_real[(i << (n_qubits)) + i]);
+                const double mass = std::abs(dm_real[(i << n_qubits) + i]);
+                ((i & mask) ? w.selected : w.other) += mass;
             }
-
-            ValType gm_real[16];
-            ValType gm_imag[16];
-
-            // printout gm_real and gm_imag
-            for (int i = 0; i < 16; i++)
-            {
-                gm_real[i] = 0;
-                gm_imag[i] = 0;
-            }
-
-            if (random < prob_of_one)
-                gm_real[15] = 1.0 / prob_of_one;
-            else
-                gm_real[0] = 1.0 / (1.0 - prob_of_one);
+            const bool one = w.draw(random);
+            ValType gm_real[16]{}, gm_imag[16]{};
+            gm_real[one ? 15 : 0] = 1.0 / (one ? w.selected : w.other);
             BARR;
 
             C2_GATE(gm_real, gm_imag, qubit, qubit + n_qubits);
             BARR;
-            results[0] = (random < prob_of_one ? 1 : 0);
+            results[0] = one;
         }
 
         void MA_GATE(const IdxType repetition)

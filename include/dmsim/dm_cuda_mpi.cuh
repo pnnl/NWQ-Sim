@@ -232,7 +232,7 @@ namespace NWQSim
                 if (!n_gates)
                     return;
                 copy_gates_to_gpu(gates);
-                device_state = gpu_state::device_copy(this, sizeof(*this));
+                device_state = gpu_state::device_copy(this, sizeof(DM_CUDA_MPI));
 
                 cudaDeviceProp deviceProp;
                 int numBlocksPerSm;
@@ -1484,50 +1484,33 @@ namespace NWQSim
             assert(n_qubits <= lg2_m_gpu);
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
 
-            IdxType mask = ((IdxType)1 << qubit);
-
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType stride = blockDim.x * gridDim.x;
             if (i_proc == 0)
             {
-                for (IdxType i = tid; i < ((IdxType)1 << (n_qubits)); i += blockDim.x * gridDim.x)
-                {
-                    const ValType val = PGAS_G(dm_real, (i << (n_qubits)) + i);
-                    if ((i & mask) == 0)
-                        m_real[i] = 0;
-                    else
-                        m_real[i] = abs(val);
-                }
-                grid.sync();
-                for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-                {
-                    for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                        m_real[i] += m_real[i + k];
-                    grid.sync();
-                }
+                const IdxType n = IdxType{1} << n_qubits;
+                for (IdxType i = tid; i < n; i += stride)
+                    m_real[i] = abs(PGAS_G(dm_real, (i << n_qubits) + i));
+                measurement::reduce_pair(grid, m_real, n, mask, tid, stride);
             }
             BARR_NVSHMEM;
             if (tid == 0 && i_proc != 0)
+            {
                 m_real[0] = PGAS_G(m_real, 0);
+                m_real[mask] = PGAS_G(m_real, mask);
+            }
             grid.sync();
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            ValType rand = randoms_gpu[cur_index];
+            const double p0 = m_real[0], p1 = m_real[mask];
+            const double rand = randoms_gpu[cur_index];
+            const bool one = p1 > 0 && (p0 == 0 || rand * (p0 + p1) < p1);
             if (tid == 0)
             {
-                if (rand < prob_of_one)
-                {
-                    gm_real[15] = 1.0 / prob_of_one;
-                }
-                else
-                {
-                    gm_real[0] = 1.0 / (1.0 - prob_of_one);
-                }
+                gm_real[one ? 15 : 0] = 1.0 / (one ? p1 : p0);
+                results_gpu[cur_index] = one;
             }
             BARR_NVSHMEM;
             C2V1_GATE(gm_real, gm_imag, qubit, qubit + n_qubits);
             BARR_NVSHMEM;
-            if (tid == 0)
-                results_gpu[cur_index] = (rand < prob_of_one ? 1 : 0);
         }
 
         __device__ __inline__ void Normalization(ValType *dm_real, ValType *dm_imag)
@@ -1713,8 +1696,13 @@ namespace NWQSim
             IdxType repetition = (dm_gpu->gates_gpu)[t].qubit;
 
             grid_group grid = this_grid();
-            // only need sync when operating on remote qubits
-            if (((ctrl + n_qubits) >= lg2_m_gpu) || ((qubit + n_qubits) >= lg2_m_gpu))
+            // PE zero reads every diagonal shard for M, even for a local
+            // wire. All workers must wait for the PE barrier to complete.
+            if (op_name == OP::M)
+            {
+                BARR_NVSHMEM;
+            }
+            else if (((ctrl + n_qubits) >= lg2_m_gpu) || ((qubit + n_qubits) >= lg2_m_gpu))
             {
                 grid.sync();
                 if (threadIdx.x == 0 && blockIdx.x == 0)

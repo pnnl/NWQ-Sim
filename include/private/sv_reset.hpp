@@ -7,19 +7,34 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
-#if defined(MPI_ENABLED) || defined(CUDA_MPI_ENABLED)
-#include "mpi_state_io.hpp"
-#endif
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
-#include "sv_reset_gpu.cuh"
+#include "measurement.hpp"
+#include <functional>
+#ifdef OMP_ENABLED
+#include <omp.h>
 #endif
 
 namespace NWQSim::reset
 {
-    struct Weights
+    using measurement::Weights;
+    struct Slice;
+
+    // Backends supply their operations explicitly. In particular, the
+    // caller's MPI_ENABLED setting cannot turn off a distributed reduction.
+    struct Distribution
     {
-        double other = 0;
-        double selected = 0;
+        void (*local)(const std::function<void()> &);
+        void (*sum)(Weights &);
+        void (*decide)(IdxType *);
+        void (*move)(const Slice &, IdxType, IdxType);
+    };
+
+    struct Device
+    {
+        void (*weights)(const ValType *, const ValType *, IdxType, IdxType, IdxType, IdxType, ValType *, double &, double &);
+        void (*project)(ValType *, ValType *, IdxType, IdxType, IdxType, double, bool);
+        void (*sibling)(ValType *, ValType *, IdxType, IdxType, IdxType, double, ValType *, bool);
+        void (*download)(void *, const void *, IdxType);
+        void (*upload)(void *, const void *, IdxType);
     };
 
     // A borrowed view for RESET only. No state or workspace is added to a simulator.
@@ -28,57 +43,52 @@ namespace NWQSim::reset
         ValType *real, *imag;
         IdxType size, rank;
         std::mt19937 &rng;
-        bool parallel = false, distributed = false, device = false;
+        bool parallel = false;
+        const Distribution *distributed = nullptr;
+        const Device *device = nullptr;
         ValType *scratch = nullptr, *spare = nullptr;
         ValType *host_real = nullptr, *host_imag = nullptr;
 
         template <class Operation>
         void local(Operation op) const
         {
-#if defined(MPI_ENABLED) || defined(CUDA_MPI_ENABLED)
             if (distributed)
-                return state_io::collective(MPI_COMM_WORLD, op);
-#endif
+                return distributed->local(op);
             op();
         }
 
-        // Keep both sums. Subtraction from 1 loses a small but nonzero branch.
         Weights weights(IdxType mask, IdxType selected) const
         {
-            double a = 0, b = 0;
+            Weights w;
             const IdxType offset = rank * size;
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
             if (device)
-            {
-                local([&] { gpu_weights(real, imag, size, offset, mask, selected, scratch, a, b); });
-            }
+                local([&] {
+                    device->weights(real, imag, size, offset, mask, selected, scratch, w.other, w.selected);
+                });
             else
-#endif
             {
+                double a = 0, b = 0;
 #ifdef OMP_ENABLED
-#pragma omp parallel for if(parallel) reduction(+ : a, b) schedule(static)
+#pragma omp parallel if(parallel) reduction(+ : a, b)
 #endif
-                for (IdxType i = 0; i < size; ++i)
                 {
-                    const double p = real[i] * real[i] + imag[i] * imag[i];
-                    if (((offset + i) & mask) == selected)
-                        b += p;
-                    else
-                        a += p;
-                }
-            }
-#if defined(MPI_ENABLED) || defined(CUDA_MPI_ENABLED)
-            if (distributed)
-            {
-                double p[] = {a, b};
-                MPI_Allreduce(MPI_IN_PLACE, p, 2, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-                a = p[0];
-                b = p[1];
-            }
+                    IdxType begin = 0, end = size;
+#ifdef OMP_ENABLED
+                    begin = size * omp_get_thread_num() / omp_get_num_threads();
+                    end = size * (omp_get_thread_num() + 1) / omp_get_num_threads();
 #endif
-            if (!(a + b > 0) || !std::isfinite(a + b))
+                    const auto part = measurement::weights(real + begin, imag + begin, end - begin,
+                                                           offset + begin, mask, selected);
+                    a += part.other;
+                    b += part.selected;
+                }
+                w = {a, b};
+            }
+            if (distributed)
+                distributed->sum(w);
+            if (!(w.other + w.selected > 0) || !std::isfinite(w.other + w.selected))
                 throw std::runtime_error("Invalid RESET probabilities");
-            return {a, b};
+            return w;
         }
 
         struct Split
@@ -89,77 +99,40 @@ namespace NWQSim::reset
 
         // Conditional on the count, all assignments of the last shot are
         // exchangeable. Visit its child last to leave its trajectory live.
-        Split split(IdxType shots, Weights w) const
+        Split split(IdxType shots, Weights w, std::mt19937 &stream) const
         {
             if (w.selected == 0)
                 return {0, false};
             if (w.other == 0)
                 return {shots, true};
             IdxType decision[2]{};
-            // Every rank advances the same generator used by distributed MA.
+            // Every rank advances the same stream.
             // Broadcast the decision as well so the traversal cannot diverge.
             {
                 // Draw the smaller population to avoid rounding p to one.
                 const double p = std::min(w.selected, w.other) / (w.other + w.selected);
-                const IdxType small = std::binomial_distribution<IdxType>(shots, p)(rng);
+                const IdxType small = std::binomial_distribution<IdxType>(shots, p)(stream);
                 const IdxType ones = w.selected <= w.other ? small : shots - small;
                 decision[0] = ones;
                 decision[1] = ones == shots ||
-                    (ones && std::uniform_int_distribution<IdxType>(0, shots - 1)(rng) < ones);
+                    (ones && std::uniform_int_distribution<IdxType>(0, shots - 1)(stream) < ones);
             }
-#if defined(MPI_ENABLED) || defined(CUDA_MPI_ENABLED)
             if (distributed)
-                MPI_Bcast(decision, 2, MPI_LONG_LONG, 0, MPI_COMM_WORLD);
-#endif
+                distributed->decide(decision);
             return {decision[0], decision[1] != 0};
         }
 
-        // Move only selected remote ranks to their zero-bit partners. Local
-        // projection follows the exchange. GPU staging needs no GPU-aware MPI.
-        void move_ranks(IdxType mask, IdxType selected) const
+        Split split(IdxType shots, Weights w) const { return split(shots, w, rng); }
+
+        void reset_one(IdxType bit, std::mt19937 &stream, bool fidelity = false) const
         {
-#if defined(MPI_ENABLED) || defined(CUDA_MPI_ENABLED)
-            const IdxType high = mask / size, source = selected / size;
-            if (!source)
+            const auto w = weights(bit, bit);
+            if (!w.selected)
                 return;
-            const bool sends = (rank & high) == source;
-            const bool receives = (rank & high) == 0;
-            ValType *planes[] = {real, imag};
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
-            if (device)
-            {
-                planes[0] = host_real;
-                planes[1] = host_imag;
-                local([&] {
-                    if (sends)
-                    {
-                        gpu_state::download(host_real, real, size * sizeof(ValType));
-                        gpu_state::download(host_imag, imag, size * sizeof(ValType));
-                    }
-                });
-            }
-#endif
-            const int peer = static_cast<int>(rank ^ source);
-            for (auto plane : planes)
-                for (IdxType pos = 0; pos < size; pos += IdxType{1} << 27)
-                {
-                    const int n = static_cast<int>(std::min(size - pos, IdxType{1} << 27));
-                    if (sends)
-                        MPI_Send(plane + pos, n, MPI_DOUBLE, peer, 0, MPI_COMM_WORLD);
-                    if (receives)
-                        MPI_Recv(plane + pos, n, MPI_DOUBLE, peer, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                }
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
-            if (device)
-                local([&] {
-                    if (receives)
-                    {
-                        gpu_state::upload(real, host_real, size * sizeof(ValType));
-                        gpu_state::upload(imag, host_imag, size * sizeof(ValType));
-                    }
-                });
-#endif
-#endif
+            if (fidelity && w.other && !pure_after(bit))
+                throw std::invalid_argument("--fidelity has no unique pure reference after an entangled RESET");
+            const bool one = split(1, w, stream).last_one;
+            project(bit, one ? bit : 0, one ? w.selected : w.other);
         }
 
         // K_b = |0...0><b| on the masked wires, identity on all others.
@@ -169,18 +142,16 @@ namespace NWQSim::reset
             if (!(mass > 0))
                 throw std::runtime_error("Cannot project an empty RESET branch");
             if (distributed)
-                move_ranks(mask, selected);
+                distributed->move(*this, mask, selected);
             const bool keep = ((rank * size) & mask) == 0;
             mask &= size - 1;
             selected &= mask;
             const double scale = 1.0 / std::sqrt(mass);
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
             if (device)
             {
-                local([&] { gpu_project(real, imag, size, mask, selected, scale, keep); });
+                local([&] { device->project(real, imag, size, mask, selected, scale, keep); });
                 return;
             }
-#endif
 #ifdef OMP_ENABLED
 #pragma omp parallel for if(parallel) schedule(static)
 #endif
@@ -204,13 +175,11 @@ namespace NWQSim::reset
         void sibling(IdxType bit, IdxType selected, double mass, bool restore) const
         {
             const double scale = 1.0 / std::sqrt(mass);
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
             if (device)
             {
-                local([&] { gpu_sibling(real, imag, size, bit, selected, scale, spare, restore); });
+                local([&] { device->sibling(real, imag, size, bit, selected, scale, spare, restore); });
                 return;
             }
-#endif
             for (IdxType j = 0; j < size / 2; ++j)
             {
                 const IdxType i = j + (j & ~(bit - 1));
@@ -236,20 +205,19 @@ namespace NWQSim::reset
             if (distributed)
                 throw std::logic_error("RESET fidelity requires a single-device reference");
             const ValType *r = real, *im = imag;
-#if defined(__CUDACC__) || defined(__HIPCC__) || defined(__HIP__)
             if (device)
             {
-                gpu_state::download(host_real, real, size * sizeof(ValType));
-                gpu_state::download(host_imag, imag, size * sizeof(ValType));
+                device->download(host_real, real, size * sizeof(ValType));
+                device->download(host_imag, imag, size * sizeof(ValType));
                 r = host_real;
                 im = host_imag;
             }
-#endif
             IdxType pivot = 0;
-            double peak = 0;
+            double peak = 0, norm = 0;
             for (IdxType i = 0; i < size; ++i)
             {
                 const double p = r[i] * r[i] + im[i] * im[i];
+                norm += p;
                 if (p > peak)
                 {
                     peak = p;
@@ -260,18 +228,17 @@ namespace NWQSim::reset
             auto z = [&](IdxType i) { return Complex(r[i], im[i]); };
             if (!peak)
                 return false;
-            // Compare each amplitude at its own scale. Allow roundoff in
-            // complex division and multiplication (a few operations per
-            // component), without hiding small nonzero orthogonal branches.
-            constexpr double tol = 32 * std::numeric_limits<double>::epsilon();
+            // Relative Frobenius residual, not a relative error at every
+            // near-zero entry. Leave room for accumulated FP64 gate roundoff.
+            constexpr double tol = 128 * std::numeric_limits<double>::epsilon();
+            double residual = 0;
             for (IdxType i = 0; i < size; ++i)
             {
                 const auto factor = z((i & mask) | (pivot & ~mask)) / z(pivot);
                 const auto expected = factor * z((pivot & mask) | (i & ~mask));
-                if (std::abs(z(i) - expected) > tol * std::max(std::abs(z(i)), std::abs(expected)))
-                    return false;
+                residual += std::norm(z(i) - expected);
             }
-            return true;
+            return std::isfinite(norm) && residual <= tol * tol * norm;
         }
     };
 }

@@ -45,33 +45,40 @@ namespace NWQSim
             throw std::logic_error("This backend has no statevector RESET view");
         }
 
-        void sim_reset_trajectory(const std::shared_ptr<Circuit> &circuit)
+        void sim_reset_trajectory(const std::shared_ptr<Circuit> &circuit,
+                                  std::vector<IdxType> *measurements = nullptr)
         {
             auto slice = reset_slice();
             auto segment = std::make_shared<Circuit>(circuit->num_qubits());
+            IdxType slots = 0;
+            auto flush = [&] {
+                if (segment->is_empty())
+                    return;
+                sim(segment);
+                if (measurements && slots)
+                {
+                    auto *values = get_results();
+                    measurements->insert(measurements->end(), values, values + slots);
+                }
+                slots = 0;
+                segment->clear();
+            };
             for (const auto &gate : *circuit->gates)
             {
                 if (gate.op_name != OP::RESET)
                 {
+                    if (measurements)
+                        slots += gate.op_name == OP::M ? 1 : gate.op_name == OP::MA ? gate.repetition : 0;
                     segment->gates->push_back(gate);
                     continue;
                 }
-                if (!segment->is_empty())
-                {
-                    sim(segment);
-                    segment->clear();
-                }
+                flush();
                 if (gate.qubit < 0 || gate.qubit >= circuit->num_qubits())
                     throw std::invalid_argument("RESET qubit outside the circuit");
                 const IdxType bit = IdxType{1} << gate.qubit;
-                const auto w = slice.weights(bit, bit);
-                if (!w.selected)
-                    continue;
-                const bool one = slice.split(1, w).last_one;
-                slice.project(bit, one ? bit : 0, one ? w.selected : w.other);
+                slice.reset_one(bit, slice.rng);
             }
-            if (!segment->is_empty())
-                sim(segment);
+            flush();
         }
 
         virtual IdxType *get_results() = 0;

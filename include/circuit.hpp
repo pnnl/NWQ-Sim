@@ -403,7 +403,7 @@ namespace NWQSim
                         [0 0 1 0]
                         [0 0 0 i]
             */
-            Gate G(OP::CS, qubit, ctrl, 2);
+            gates->emplace_back(OP::CS, qubit, ctrl, 2);
         }
         void CSDG(IdxType ctrl, IdxType qubit)
         {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu_state.cuh"
+#include "sv_reset.hpp"
 
 namespace NWQSim::reset
 {
@@ -128,5 +129,34 @@ namespace NWQSim::reset
     {
         sibling_kernel<<<reset_blocks(n / 2), 256>>>(real, imag, n, bit, selected, scale, spare, restore);
         gpu_state::check_launch();
+    }
+
+    inline const Device gpu{gpu_weights, gpu_project, gpu_sibling, gpu_state::download, gpu_state::upload};
+
+    // A GPU sim() returns all measurement slots from this call. Segment
+    // buffers are owned by the backend and may be replaced at every flush.
+    template <class Simulator, class CircuitPtr>
+    void gpu_trajectory(Simulator &state, const CircuitPtr &circuit, IdxType *&results)
+    {
+        std::vector<IdxType> values;
+        state.sim_reset_trajectory(circuit, &values);
+        if (results)
+        {
+#if defined(__HIPCC__) || defined(__HIP__)
+            gpu_state::check(hipHostFree(results));
+#else
+            gpu_state::check(cudaFreeHost(results));
+#endif
+            results = nullptr;
+        }
+        if (values.empty())
+            return;
+        const size_t bytes = values.size() * sizeof(IdxType);
+#if defined(__HIPCC__) || defined(__HIP__)
+        gpu_state::check(hipHostMalloc(reinterpret_cast<void **>(&results), bytes));
+#else
+        gpu_state::check(cudaMallocHost(reinterpret_cast<void **>(&results), bytes));
+#endif
+        std::copy(values.begin(), values.end(), results);
     }
 }
