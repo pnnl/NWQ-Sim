@@ -154,6 +154,11 @@ message(STATUS "================================================================
 # Include directories
 include_directories(${PROJECT_SOURCE_DIR}/include)
 
+# CUDA Release uses -O3 without necessarily defining NDEBUG. Select
+# diagnostics by build configuration, including installed header consumers.
+set(nwqsim_debug_definition "$<$<CONFIG:Debug>:NWQSIM_DEBUG_BUILD>")
+add_compile_definitions(${nwqsim_debug_definition})
+
 # Subdirectories
 add_subdirectory(qasm)
 
@@ -191,6 +196,7 @@ endif()
 
 # Public headers use C++17 inline variables across translation units.
 target_compile_features(nwqsim INTERFACE cxx_std_17)
+target_compile_definitions(nwqsim INTERFACE ${nwqsim_debug_definition})
 add_library(nwqsim::nwqsim ALIAS nwqsim)
 
 

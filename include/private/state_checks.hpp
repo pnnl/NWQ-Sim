@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cmath>
+#include <stdexcept>
+
+namespace NWQSim::state_checks
+{
+    // Absolute FP64 diagnostics on unit-scale quantities. These are not
+    // forward error bounds for circuits of arbitrary depth.
+    constexpr double norm_tolerance = 1e-10;
+
+    inline void reset_masses(double other, double selected)
+    {
+        // The two disjoint sets exhaust the state. Allow the input norm
+        // tolerance once more for evolution and summation roundoff.
+        const double total = other + selected;
+        if (other < 0 || selected < 0 || !std::isfinite(total) ||
+            std::abs(total - 1.0) > 2 * norm_tolerance)
+            throw std::runtime_error("Invalid RESET probabilities: expected nonnegative masses with finite sum near one");
+    }
+
+    inline double fidelity(double real, double imaginary = 0)
+    {
+        // For positive rho, <psi|rho|psi> <= ||psi||^2 tr(rho).
+        // File input can put both factors at 1 + e, giving 1 + 2e + e^2.
+        // Use 4e for the range check to also allow FP64 accumulation error.
+        constexpr double tolerance = 4 * norm_tolerance;
+        if (!std::isfinite(real) || real < -tolerance || real > 1.0 + tolerance)
+            throw std::runtime_error("Invalid fidelity: expected a finite real value in [0,1] within tolerance");
+        // Hermiticity makes the global imaginary component zero. Keep
+        // the original CPU absolute tolerance for this cancellation.
+        if (!std::isfinite(imaginary) || std::abs(imaginary) > norm_tolerance)
+            throw std::runtime_error("Invalid fidelity: nonfinite or excessive imaginary residual");
+        return real;
+    }
+}

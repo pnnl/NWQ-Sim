@@ -57,21 +57,44 @@ namespace NWQSim::gpu_state
         download(host_imag, tmp_imag, rows * sizeof(ValType));
     }
 
-    // Each block produces one partial sum, even for a short final block.
-    // The second launch reads exactly these sums, never padded workspace.
-    static __device__ void reduce_block(ValType sum, ValType *out)
+    // A local row partition need not have a real overlap, even for a
+    // Hermitian DM. Only check a completed, globally reduced result.
+#ifdef NWQSIM_DEBUG_BUILD
+    constexpr int fidelity_width = 2;
+#else
+    constexpr int fidelity_width = 1;
+#endif
+
+    struct FidelitySum
     {
-        __shared__ ValType part[threads];
+        ValType values[fidelity_width];
+
+        ValType checked() const
+        {
+            if constexpr (fidelity_width == 2)
+                return state_checks::fidelity(values[0], values[1]);
+            return state_checks::fidelity(values[0]);
+        }
+    };
+
+    // Each block writes one interleaved partial. A second launch reduces
+    // exactly those entries. Release uses one double throughout.
+    static __device__ void reduce_block(FidelitySum sum, ValType *out)
+    {
+        __shared__ ValType part[fidelity_width][threads];
         const unsigned int t = threadIdx.x;
-        part[t] = sum;
+        for (int j = 0; j < fidelity_width; ++j)
+            part[j][t] = sum.values[j];
         for (int step = threads / 2; step > 0; step /= 2)
         {
             __syncthreads();
             if (t < step)
-                part[t] += part[t + step];
+                for (int j = 0; j < fidelity_width; ++j)
+                    part[j][t] += part[j][t + step];
         }
         if (t == 0)
-            out[blockIdx.x] = part[0];
+            for (int j = 0; j < fidelity_width; ++j)
+                out[blockIdx.x * fidelity_width + j] = part[j][0];
     }
 
     static __global__ void fidelity_parts(const ValType *real, const ValType *imag,
@@ -79,28 +102,32 @@ namespace NWQSim::gpu_state
                                          IdxType offset, IdxType count, ValType *out)
     {
         const IdxType mask = (IdxType{1} << n) - 1;
-        ValType sum = 0;
+        FidelitySum sum{};
         for (IdxType i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x)
         {
-            // Re(conj(psi[r]) * rho[r,c] * psi[c]), summed over local entries.
+            // conj(psi[r]) * rho[r,c] * psi[c], summed over local entries.
             const IdxType r = (offset + i) >> n, c = (offset + i) & mask;
-            sum += vr[r] * (real[i] * vr[c] - imag[i] * vi[c])
-                 + vi[r] * (imag[i] * vr[c] + real[i] * vi[c]);
+            const ValType x = real[i] * vr[c] - imag[i] * vi[c];
+            const ValType y = imag[i] * vr[c] + real[i] * vi[c];
+            sum.values[0] += vr[r] * x + vi[r] * y;
+            if constexpr (fidelity_width == 2)
+                sum.values[1] += vr[r] * y - vi[r] * x;
         }
         reduce_block(sum, out);
     }
 
     static __global__ void finish_fidelity(ValType *parts, int count)
     {
-        ValType sum = 0;
+        FidelitySum sum{};
         for (int i = threadIdx.x; i < count; i += threads)
-            sum += parts[i];
+            for (int j = 0; j < fidelity_width; ++j)
+                sum.values[j] += parts[i * fidelity_width + j];
         reduce_block(sum, parts);
     }
 
-    inline ValType fidelity(const ValType *real, const ValType *imag,
-                            const ValType *vr, const ValType *vi, IdxType n,
-                            IdxType offset, IdxType count, ValType *scratch)
+    inline FidelitySum local_fidelity(const ValType *real, const ValType *imag,
+                                      const ValType *vr, const ValType *vi, IdxType n,
+                                      IdxType offset, IdxType count, ValType *scratch)
     {
         const int groups = blocks(count);
         fidelity_parts<<<groups, threads>>>(real, imag, vr, vi, n, offset, count, scratch);
@@ -110,8 +137,8 @@ namespace NWQSim::gpu_state
             finish_fidelity<<<1, threads>>>(scratch, groups);
             check_launch();
         }
-        ValType result;
-        download(&result, scratch, sizeof(result));
+        FidelitySum result;
+        download(result.values, scratch, sizeof(result.values));
         return result;
     }
 }

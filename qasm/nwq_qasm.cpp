@@ -250,7 +250,7 @@ static int run_qasm(int argc, char **argv)
             });
         if (!dm_history.empty())
             safe_print("Conditional on the last shot's mid-circuit measurement history.\n");
-        safe_print("State Fidelity: %e\n", state->fidelity(reference));
+        safe_print("State Fidelity: %.16e\n", state->fidelity(reference));
     }
     return EXIT_SUCCESS;
 }

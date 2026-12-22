@@ -1658,23 +1658,24 @@ namespace NWQSim
             });
             broadcast_vector();
 
-            ValType local = 0;
+            gpu_state::FidelitySum local{};
             state_io::collective(comm_global, [&] {
                 // The reference occupies the first n entries. At exactly one
                 // DM row per rank there is no remaining space for block sums.
                 ValType *scratch = m_real + n;
                 std::unique_ptr<ValType, decltype(&cudaFree)> extra(nullptr, cudaFree);
-                if (m_gpu - n < gpu_state::blocks(m_gpu))
+                const int required = gpu_state::blocks(m_gpu) * gpu_state::fidelity_width;
+                if (m_gpu - n < required)
                 {
-                    gpu_state::check(cudaMalloc(&scratch, gpu_state::blocks(m_gpu) * sizeof(ValType)));
+                    gpu_state::check(cudaMalloc(&scratch, required * sizeof(ValType)));
                     extra.reset(scratch);
                 }
-                local = gpu_state::fidelity(dm_real, dm_imag, m_real, m_imag, n_qubits,
-                                            i_proc * m_gpu, m_gpu, scratch);
+                local = gpu_state::local_fidelity(dm_real, dm_imag, m_real, m_imag, n_qubits,
+                                                  i_proc * m_gpu, m_gpu, scratch);
             });
-            ValType result;
-            MPI_Allreduce(&local, &result, 1, MPI_DOUBLE, MPI_SUM, comm_global);
-            return result;
+            gpu_state::FidelitySum result;
+            MPI_Allreduce(local.values, result.values, gpu_state::fidelity_width, MPI_DOUBLE, MPI_SUM, comm_global);
+            return result.checked();
         }
     };
 

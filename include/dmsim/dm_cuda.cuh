@@ -156,8 +156,8 @@ namespace NWQSim
 
         ValType fidelity(std::shared_ptr<QuantumState> other) override
         {
-            return gpu_state::fidelity(dm_real, dm_imag, other->get_real(), other->get_imag(),
-                                       n_qubits, 0, dim, m_real);
+            return gpu_state::local_fidelity(dm_real, dm_imag, other->get_real(), other->get_imag(),
+                                             n_qubits, 0, dim, m_real).checked();
         }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override

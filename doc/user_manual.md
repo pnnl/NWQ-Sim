@@ -245,6 +245,7 @@ Run the executable program with the desired command-line arguments to adjust pro
 
 - `-f, --fidelity`: Calculates the fidelity resulting from quantum noise channels. **Notes**:
   - The statevector simulator provides the ideal reference. Supply `--device` to compare it with the calibrated density-matrix simulation. Without calibration, both simulators evolve the ideal circuit, so a unitary circuit starting from the same pure state should give fidelity one up to numerical roundoff.
+  - The CLI and C++ API reject a nonfinite fidelity or a value outside [0, 1] by more than `4e-10`. They return the computed value without clipping within this tolerance. CMake Debug builds also reject a nonfinite imaginary component or an absolute imaginary residual above `1e-10`. For distributed runs, these checks apply to the global sum.
   - With `--backend NVGPU_MPI`, only rank 0 runs the reference. All ranks run the density-matrix simulation. Each GPU needs space for at least one complete row in its local partition, so use at most `2^n` GPUs for n qubits.
   - With `--init_file`, both simulations start from the same pure state. Use `--init_format sv`. With `--dump_file`, the output is the density matrix.
 
@@ -383,6 +384,11 @@ A statevector represents one trajectory. A direct C++ `sim` call samples the
 RESET outcome according to its Born probability, normalizes that branch
 and moves the selected qubit to zero. Repeated measurements of that
 state sample the same trajectory.
+
+Whenever RESET computes branch probabilities, the two masses must be
+nonnegative and their sum must be finite and within 2e-10 of one.
+The check uses the global sum and preserves tiny nonzero branches.
+It does not add a probability pass to terminal counts-only sampling.
 
 For QASM and Qobj, the frontend batches independent shots. When it can
 prove a qubit is zero, it omits RESET. For a known one, it uses X. A

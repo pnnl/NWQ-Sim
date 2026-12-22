@@ -8,6 +8,7 @@
 #include <random>
 #include <stdexcept>
 #include "measurement.hpp"
+#include "state_checks.hpp"
 #include <functional>
 #ifdef OMP_ENABLED
 #include <omp.h>
@@ -86,8 +87,7 @@ namespace NWQSim::reset
             }
             if (distributed)
                 distributed->sum(w);
-            if (!(w.other + w.selected > 0) || !std::isfinite(w.other + w.selected))
-                throw std::runtime_error("Invalid RESET probabilities");
+            state_checks::reset_masses(w.other, w.selected);
             return w;
         }
 

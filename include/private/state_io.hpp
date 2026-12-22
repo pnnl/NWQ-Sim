@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../nwq_util.hpp"
+#include "state_checks.hpp"
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -73,7 +74,7 @@ namespace NWQSim::state_io
 
     inline void check_norm(const std::string &path, double norm)
     {
-        if (!std::isfinite(norm) || std::abs(norm - 1.0) > 1e-10)
+        if (!std::isfinite(norm) || std::abs(norm - 1.0) > state_checks::norm_tolerance)
             throw std::runtime_error("Invalid statevector " + path +
                                      ": expected finite squared norm 1 within 1e-10");
     }

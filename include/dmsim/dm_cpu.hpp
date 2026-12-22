@@ -214,27 +214,31 @@ namespace NWQSim
 
         virtual ValType fidelity(std::shared_ptr<QuantumState> other) override
         {
-            ValType result_real = 0;
-            ValType result_imag = 0;
-            IdxType vector_dim = (IdxType)1 << n_qubits;
-            double *sv_real = other->get_real();
-            double *sv_imag = other->get_imag();
-            for (IdxType ind = 0; ind < vector_dim; ind++)
+            // Compensate between rows to limit FP64 roundoff from
+            // accumulating over the entire density matrix.
+            measurement::Sum real, imaginary;
+            const IdxType width = IdxType{1} << n_qubits;
+            const auto *vr = other->get_real();
+            const auto *vi = other->get_imag();
+            for (IdxType r = 0; r < width; ++r)
             {
-                ValType a = sv_real[ind];
-                ValType b = -sv_imag[ind];
-                for (IdxType j = 0; j < vector_dim; j++)
+                ValType row_real = 0, row_imag = 0;
+                for (IdxType c = 0; c < width; ++c)
                 {
-                    ValType c = dm_real[ind * vector_dim + j];
-                    ValType d = dm_imag[ind * vector_dim + j];
-                    ValType g = sv_real[j];
-                    ValType f = sv_imag[j];
-                    result_real += a * c * g - a * d * f - b * c * f - b * d * g;
-                    result_imag += a * c * f + a * d * g + b * c * g - b * d * f;
+                    const IdxType i = r * width + c;
+                    const ValType x = dm_real[i] * vr[c] - dm_imag[i] * vi[c];
+                    const ValType y = dm_imag[i] * vr[c] + dm_real[i] * vi[c];
+                    row_real += vr[r] * x + vi[r] * y;
+                    row_imag += vr[r] * y - vi[r] * x;
                 }
+                real.add(row_real);
+                imaginary.add(row_imag);
             }
-            assert(abs(result_imag) <= 1e-10);
-            return result_real;
+#ifndef NDEBUG
+            return state_checks::fidelity(real.value, imaginary.value);
+#else
+            return state_checks::fidelity(real.value);
+#endif
         };
 
     protected:
