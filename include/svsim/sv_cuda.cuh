@@ -395,7 +395,6 @@ namespace NWQSim
         //============== Local Unified 1-qubit Gate ================
         __device__ __inline__ void C1_GATE(const ValType *gm_real, const ValType *gm_imag, const IdxType qubit)
         {
-            grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
             for (IdxType i = tid; i < half_dim; i += blockDim.x * gridDim.x)
             {
@@ -417,34 +416,25 @@ namespace NWQSim
                 LOCAL_P_CUDA(sv_real, pos1, sv_real_pos1);
                 LOCAL_P_CUDA(sv_imag, pos1, sv_imag_pos1);
             }
-            grid.sync();
         }
 
         //============== Local 2-qubit Gate  ================
         __device__ __inline__ void C2_GATE(const ValType *gm_real, const ValType *gm_imag, const IdxType qubit0, const IdxType qubit1)
         {
-            grid_group grid = this_grid();
-            const int tid = blockDim.x * blockIdx.x + threadIdx.x;
-            const IdxType per_pe_work = ((dim) >> 2);
-            assert(qubit0 != qubit1); // Non-cloning
-
-            const IdxType q0dim = ((IdxType)1 << max(qubit0, qubit1));
-            const IdxType q1dim = ((IdxType)1 << min(qubit0, qubit1));
-            const IdxType outer_factor = ((dim) + q0dim + q0dim - 1) >> (max(qubit0, qubit1) + 1);
-            const IdxType mider_factor = (q0dim + q1dim + q1dim - 1) >> (min(qubit0, qubit1) + 1);
-            const IdxType inner_factor = q1dim;
-            const IdxType qubit0_dim = ((IdxType)1 << qubit0);
-            const IdxType qubit1_dim = ((IdxType)1 << qubit1);
-
-            for (IdxType i = tid; i < per_pe_work; i += blockDim.x * gridDim.x)
+            const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
+            assert(qubit0 != qubit1);
+            const IdxType bit0 = IdxType{1} << qubit0;
+            const IdxType bit1 = IdxType{1} << qubit1;
+            const IdxType low = min(bit0, bit1), high = max(bit0, bit1);
+            // Insert the lower zero bit first, then the higher one. This
+            // enumerates each quartet once without runtime division or modulo.
+            for (IdxType i = tid; i < (dim >> 2); i += blockDim.x * gridDim.x)
             {
-                IdxType outer = ((i / inner_factor) / (mider_factor)) * (q0dim + q0dim);
-                IdxType mider = ((i / inner_factor) % (mider_factor)) * (q1dim + q1dim);
-                IdxType inner = i % inner_factor;
-                IdxType pos0 = outer + mider + inner;
-                IdxType pos1 = outer + mider + inner + qubit1_dim;
-                IdxType pos2 = outer + mider + inner + qubit0_dim;
-                IdxType pos3 = outer + mider + inner + q0dim + q1dim;
+                const IdxType partial = i + (i & ~(low - 1));
+                const IdxType pos0 = partial + (partial & ~(high - 1));
+                const IdxType pos1 = pos0 | bit1;
+                const IdxType pos2 = pos0 | bit0;
+                const IdxType pos3 = pos1 | bit0;
 
                 const ValType el0_real = LOCAL_G_CUDA(sv_real, pos0);
                 const ValType el0_imag = LOCAL_G_CUDA(sv_imag, pos0);
@@ -839,7 +829,10 @@ namespace NWQSim
                 o = (ObservableList *)((sv_gpu->gates_gpu)[t].data);
                 sv_gpu->Expect_GATE(o);
             }
-            grid.sync();
+            // One grid barrier between gates. The launch already completes
+            // all workers before the host can consume the final state.
+            if (t + 1 < n_gates)
+                grid.sync();
         }
     }
 
