@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/dm_reset.hpp"
 #include "../private/dm_gpu_state.cuh"
 #include "../private/mpi_state_io.hpp"
 #include "../nwq_util.hpp"
@@ -1627,72 +1628,39 @@ namespace NWQSim
         __device__ __inline__ void RESET_GATE(const IdxType qubit)
         {
             grid_group grid = this_grid();
-            assert(n_qubits <= lg2_m_gpu); // ensure the diagonal can be fit into GPU-0's part of m_real
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            const IdxType per_pe_work_dm = ((dim) >> (gpu_scale));
-
-            IdxType mask = ((IdxType)1 << qubit);
-
-            if (i_proc == 0)
+            const IdxType stride = blockDim.x * gridDim.x;
+            const IdxType row_bit = qubit + n_qubits;
+            if (row_bit < lg2_m_gpu)
             {
-                for (IdxType i = tid; i < ((IdxType)1 << (n_qubits)); i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0) // for all conditions with qubit=0, we set it to 0, so we sum up all prob that qubit=1
-                    {
-                        m_real[i] = 0;
-                    }
-                    else
-                    {
-                        const ValType val = PGAS_G(dm_real, (i << (n_qubits)) + i);
-                        PGAS_P(m_real, i, abs(val));
-                    }
-                }
+                for (IdxType i = tid; i < m_gpu / 4; i += stride)
+                    reset_block(dm_real, dm_imag, i, qubit, n_qubits);
                 grid.sync();
-                for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-                {
-                    for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                        m_real[i] += m_real[i + k];
-                    grid.sync();
-                }
+                return;
             }
-            BARR_NVSHMEM;
-            if (tid == 0 && i_proc != 0)
-                m_real[0] = PGAS_G(m_real, 0);
-            grid.sync();
-            ValType prob_of_one = m_real[0];
 
-            if (prob_of_one < 1.0) // still possible to normalize
+            // Each PE holds complete rows. A row-0 PE fetches only the
+            // column-1 entries of its row-1 partner, then releases the source.
+            const IdxType pair_bit = IdxType{1} << (row_bit - lg2_m_gpu);
+            const IdxType col_bit = IdxType{1} << qubit;
+            BARR_NVSHMEM;
+            if (!(i_proc & pair_bit))
             {
-                ValType factor = 1.0 / (1.0 - prob_of_one);
-                for (IdxType i = tid; i < per_pe_work_dm; i += blockDim.x * gridDim.x)
+                const int peer = static_cast<int>(i_proc | pair_bit);
+                for (IdxType j = tid; j < m_gpu / 2; j += stride)
                 {
-                    if ((i & mask) == 0)
-                    {
-                        dm_real[i] *= factor;
-                        dm_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        dm_real[i] = 0;
-                        dm_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-                for (IdxType i = tid; i < per_pe_work_dm; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        IdxType dual_i = i ^ mask;
-                        dm_real[i] = dm_real[dual_i];
-                        dm_imag[i] = dm_imag[dual_i];
-                        dm_real[dual_i] = 0;
-                        dm_imag[dual_i] = 0;
-                    }
+                    const IdxType base = insert_zero(j, qubit);
+                    const IdxType col = base | col_bit;
+                    dm_real[base] += nvshmem_double_g(dm_real + col, peer);
+                    dm_imag[base] += nvshmem_double_g(dm_imag + col, peer);
+                    dm_real[col] = dm_imag[col] = 0;
                 }
             }
             BARR_NVSHMEM;
+            if (i_proc & pair_bit)
+                for (IdxType j = tid; j < m_gpu; j += stride)
+                    dm_real[j] = dm_imag[j] = 0;
+            grid.sync();
         }
 
         ValType fidelity(std::shared_ptr<QuantumState> other) override

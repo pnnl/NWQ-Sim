@@ -518,6 +518,38 @@ execute:
 
 Replace ``<NODES>`` with the number of compute nodes
 
+RESET and shots
+---------------
+
+A statevector represents one trajectory. A direct C++ ``sim`` call samples the
+RESET outcome according to its Born probability, normalizes that branch
+and moves the selected qubit to zero. Repeated measurements of that
+state sample the same trajectory.
+
+For QASM and Qobj, the frontend batches independent shots. When it can
+prove a qubit is zero, it omits RESET. For a known one, it uses X. A
+file input supplies no such guarantee. If the wire is only measured
+after RESET, the frontend samples once in a batch and clears that bit
+before mapping results to classical registers. A requested statevector
+uses the last shot's original RESET bits to project only those wires.
+Other wires retain their conditional coherence.
+
+When a reset wire is reused, a group of S shots with a common history
+splits into a binomial number of one outcomes with probability p(1)
+and the remaining zero outcomes. Only nonempty branches run. The
+frontend visits at most min(2^R, S) leaves for R binary splits along
+a path. It saves a sibling in a spare half-vector when the suffix
+leaves that storage intact. Otherwise it replays the prefix using the
+recorded outcomes. Circuits with intermediate measurements already
+run one trajectory per shot.
+
+Density-matrix simulation adds the 11 block of the reset wire to its
+00 block and clears the other three blocks. The resulting state can be
+mixed. For example, preparing a Bell pair and resetting q[0] gives
+00 and 10 with equal probability in q[1]q[0] order. Use ``--sim dm``
+to save the mixture. ``--fidelity`` rejects a RESET that leaves no unique
+pure reference.
+
 Noise Model Update API
 ----------------------
 

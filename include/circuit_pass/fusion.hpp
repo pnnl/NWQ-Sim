@@ -604,9 +604,11 @@ namespace NWQSim
     }
 
     inline
-    std::vector<SVGate> fuse_circuit_sv(std::shared_ptr<NWQSim::Circuit> circuit)
+    std::vector<SVGate> fuse_circuit_sv(std::shared_ptr<NWQSim::Circuit> circuit, bool *split_reset = nullptr)
     {
-        std::vector<SVGate> gates = GateFactory::getInstance().getSVGates(circuit->get_gates());
+        std::vector<SVGate> gates = GateFactory::getInstance().getSVGates(*circuit->gates, split_reset);
+        if (gates.empty())
+            return gates;
 
         if (!Config::ENABLE_FUSION)
         {

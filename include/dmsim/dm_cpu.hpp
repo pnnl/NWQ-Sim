@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/dm_reset.hpp"
 #include "../private/state_io.hpp"
 
 #include "../nwq_util.hpp"
@@ -496,23 +497,8 @@ namespace NWQSim
 
         void RESET_GATE(const IdxType qubit)
         {
-            IdxType mask = ((IdxType)1 << qubit);
-            mask = (mask << n_qubits) + mask;
-
-            for (IdxType i = 0; i < dim; i++)
-            {
-                if ((i & mask) == 0)
-                {
-                    IdxType dual_i = i ^ mask;
-                    dm_real[i] += dm_real[dual_i];
-                    dm_imag[i] += dm_imag[dual_i];
-                }
-                else
-                {
-                    dm_real[i] = 0;
-                    dm_imag[i] = 0;
-                }
-            }
+            for (IdxType i = 0; i < dim / 4; ++i)
+                reset_block(dm_real, dm_imag, i, qubit, n_qubits);
         }
     };
 

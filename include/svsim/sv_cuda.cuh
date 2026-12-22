@@ -112,6 +112,11 @@ namespace NWQSim
             gpu_state::check(cudaMemset(m_imag, 0, sv_size + sizeof(ValType)));
         }
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, dim, 0, rng, false, false, true, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
+        }
+
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
@@ -161,9 +166,11 @@ namespace NWQSim
         {
             IdxType origional_gates = circuit->num_gates();
 
+            bool split_reset = false;
+            auto cpu_vec = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return sim_reset_trajectory(circuit);
             IdxType n_measures = prepare_measure(circuit->get_gates());
-
-            std::vector<SVGate> cpu_vec = fuse_circuit_sv(circuit);
 
             if (cpu_vec.empty())
                 return;
@@ -795,92 +802,6 @@ namespace NWQSim
             EXP_REDUCE_GATE(&o->exp_output);
         }
 
-        __device__ __inline__ void RESET_GATE(const IdxType qubit)
-        {
-            grid_group grid = this_grid();
-            const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            // ValType *m_real = m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-            {
-                if ((i & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-
-            BARR_CUDA;
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                {
-                    m_real[i] += m_real[i + k];
-                }
-                BARR_CUDA;
-            }
-
-            BARR_CUDA;
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType factor = 1.0 / sqrt(1.0 - prob_of_one);
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                        m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                        m_real[i] = 0;
-                    }
-                }
-                BARR_CUDA;
-                for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-                {
-                    for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                    {
-                        m_real[i] += m_real[i + k];
-                    }
-                    BARR_CUDA;
-                }
-                ValType norm = m_real[0];
-                grid.sync();
-                if (abs(norm - 1.0) > 0)
-                {
-                    ValType factor = 1.0 / sqrt(norm);
-                    for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                }
-            }
-            // becuase qubit=0 probability is 0, we can't simply normalize
-            else
-            {
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        IdxType dual_i = i ^ mask;
-                        sv_real[i] = sv_real[dual_i];
-                        sv_imag[i] = sv_imag[dual_i];
-                        sv_real[dual_i] = 0;
-                        sv_imag[dual_i] = 0;
-                    }
-                }
-            }
-            BARR_CUDA;
-        }
-
         __device__ __inline__ void Purity_Check(const IdxType t)
         {
             grid_group grid = this_grid();
@@ -940,10 +861,6 @@ namespace NWQSim
             else if (op_name == OP::C2)
             {
                 sv_gpu->C2_GATE(gm_real, gm_imag, ctrl, qubit);
-            }
-            else if (op_name == OP::RESET)
-            {
-                sv_gpu->RESET_GATE(qubit);
             }
             else if (op_name == OP::M)
             {

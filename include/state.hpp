@@ -5,6 +5,7 @@
 #include "config.hpp"
 
 #include "private/gate_factory/sv_gate.hpp"
+#include "private/sv_reset.hpp"
 #include <stdexcept> // For std::runtime_error
 #include <vector>
 #include <string>
@@ -37,6 +38,42 @@ namespace NWQSim
         virtual void set_seed(IdxType seed) = 0;
 
         virtual void sim(std::shared_ptr<NWQSim::Circuit> circuit) = 0;
+        // Direct sim() evolves one trajectory. QASM batches independent shots
+        // separately and uses the same projection on every occupied branch.
+        virtual reset::Slice reset_slice()
+        {
+            throw std::logic_error("This backend has no statevector RESET view");
+        }
+
+        void sim_reset_trajectory(const std::shared_ptr<Circuit> &circuit)
+        {
+            auto slice = reset_slice();
+            auto segment = std::make_shared<Circuit>(circuit->num_qubits());
+            for (const auto &gate : *circuit->gates)
+            {
+                if (gate.op_name != OP::RESET)
+                {
+                    segment->gates->push_back(gate);
+                    continue;
+                }
+                if (!segment->is_empty())
+                {
+                    sim(segment);
+                    segment->clear();
+                }
+                if (gate.qubit < 0 || gate.qubit >= circuit->num_qubits())
+                    throw std::invalid_argument("RESET qubit outside the circuit");
+                const IdxType bit = IdxType{1} << gate.qubit;
+                const auto w = slice.weights(bit, bit);
+                if (!w.selected)
+                    continue;
+                const bool one = slice.split(1, w).last_one;
+                slice.project(bit, one ? bit : 0, one ? w.selected : w.other);
+            }
+            if (!segment->is_empty())
+                sim(segment);
+        }
+
         virtual IdxType *get_results() = 0;
         virtual IdxType measure(IdxType qubit) = 0;
         virtual IdxType *measure_all(IdxType repetition) = 0;

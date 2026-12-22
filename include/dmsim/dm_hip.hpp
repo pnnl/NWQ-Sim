@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/dm_reset.hpp"
 #include "../private/dm_gpu_state.cuh"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
@@ -715,25 +716,9 @@ namespace NWQSim
         {
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            const IdxType per_pe_work_dm = (dim);
-
-            IdxType mask = ((IdxType)1 << qubit);
-            mask = (mask << n_qubits) + mask;
-
-            for (IdxType i = tid; i < per_pe_work_dm; i += blockDim.x * gridDim.x)
-            {
-                if ((i & mask) == 0)
-                {
-                    IdxType dual_i = i ^ mask;
-                    dm_real[i] += dm_real[dual_i];
-                    dm_imag[i] += dm_imag[dual_i];
-                }
-                else
-                {
-                    dm_real[i] = 0;
-                    dm_imag[i] = 0;
-                }
-            }
+            const IdxType stride = blockDim.x * gridDim.x;
+            for (IdxType i = tid; i < dim / 4; i += stride)
+                reset_block(dm_real, dm_imag, i, qubit, n_qubits);
             BARR_HIP;
         }
     };

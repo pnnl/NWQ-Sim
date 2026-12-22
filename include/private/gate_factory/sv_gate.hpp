@@ -27,7 +27,7 @@ namespace NWQSim
             gateMatrixFunctions[op] = func;
         }
 
-        std::vector<SVGate> getSVGates(const std::vector<Gate> &gates)
+        std::vector<SVGate> getSVGates(const std::vector<Gate> &gates, bool *split_reset = nullptr)
         {
             std::vector<SVGate> sim_sv_gates;
 
@@ -47,6 +47,13 @@ namespace NWQSim
                 else if (g.op_name == OP::MA)
                 {
                     sv_gate.qubit = g.repetition;
+                }
+                else if (g.op_name == OP::RESET && split_reset)
+                {
+                    // Direct SV execution needs a measurement boundary here.
+                    // The ideal DM factory consumes RESET as a channel instead.
+                    *split_reset = true;
+                    return {};
                 }
                 else if (!(g.op_name == OP::M || g.op_name == OP::RESET || g.op_name == OP::EXPECT))
                 {

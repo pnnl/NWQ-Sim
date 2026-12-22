@@ -205,7 +205,9 @@ static int run_qasm(int argc, char **argv)
         if (!state)
             throw std::runtime_error("Failed to create backend " + target);
         state->print_config(method);
-        std::unique_ptr<map<string, IdxType>> counts(parser.execute(state, init_file, init_format, total_shots));
+        const bool need_state = is_qobj || !dump_file.empty() || report_fidelity;
+        std::unique_ptr<map<string, IdxType>> counts(
+            parser.execute(state, init_file, init_format, total_shots, need_state, report_fidelity));
         print_result(is_qobj, counts.get(), state, total_shots, prefix);
         return state;
     };
@@ -313,7 +315,7 @@ ValType run_brnchmark(std::string backend, IdxType index, IdxType total_shots, s
         return 1;
     }
     state->print_config(simulation_method);
-    std::unique_ptr<map<string, IdxType>> svsim_counts(parser.execute(state, "", "", total_shots));
+    std::unique_ptr<map<string, IdxType>> svsim_counts(parser.execute(state, "", "", total_shots, false));
     map<string, ValType> ref_probs;
     map<string, ValType> svsim_probs;
     string line;

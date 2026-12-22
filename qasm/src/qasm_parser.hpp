@@ -17,6 +17,7 @@
 #include "nwq_util.hpp"
 #include "state.hpp"
 #include "circuit.hpp"
+#include "reset_execution.hpp"
 
 using namespace std;
 using namespace NWQSim;
@@ -41,7 +42,8 @@ public:
     void print_metrics();
     IdxType num_qubits();
 
-    map<string, IdxType> *execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format, IdxType repetition);
+    map<string, IdxType> *execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
+                                  IdxType repetition, bool need_state = true, bool fidelity = false);
 
 private:
     /* data */
@@ -56,6 +58,8 @@ private:
 
     vector<token> cur_inst;
 
+    bool has_reset = false;
+    bool check_reset_reference = false;
     bool multi_shot = false;
     bool measure_all = true;
     bool skip_if = false;
@@ -814,18 +818,42 @@ void qasm_parser::classify_measurements()
             // A conditional measurement selects classical-register output
             // for every shot, including shots on which its branch is skipped.
             if (it->name == IF)
+            {
                 for (const auto &instruction : *it->conditional_inst)
+                {
                     if (instruction.name == MEASURE)
                         measure_all = false;
+                    if (instruction.name == "RESET")
+                        has_reset = true;
+                }
+            }
+            else if (it->name == "RESET")
+                has_reset = true;
             final_measurements = false;
         }
     }
 }
 
-map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format, IdxType repetition)
+map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
+                                            IdxType repetition, bool need_state, bool fidelity)
 {
     if (repetition < 1)
         throw std::invalid_argument("--shots must be positive");
+    if (has_reset)
+    {
+        check_reset_reference = fidelity && state->sim_type == SimType::SV;
+        if (!multi_shot && state->sim_type == SimType::SV)
+        {
+            auto circuit = std::make_shared<Circuit>(num_qubits());
+            for (auto &entry : list_cregs)
+                entry.second.val = 0;
+            for (const auto &gate : *list_gates)
+                execute_gate(state, circuit, gate);
+            map<IdxType, IdxType> counts;
+            NWQSim::reset::ShotBranches(*state, *circuit, initpath, init_format, need_state, fidelity, counts).run(repetition);
+            return measure_all ? to_binary_dictionary(num_qubits(), counts) : convert_dictionary(counts, list_cregs);
+        }
+    }
     if (multi_shot && !measure_all)
     {
         // Mid-circuit measurements store their outcomes in the classical
@@ -982,7 +1010,21 @@ void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<N
     else if (gate_name == "CU3")
         circuit->CU(params[0], params[1], params[2], 0, qubits[0], qubits[1]);
     else if (gate_name == "RESET")
+    {
+        if (qubits.size() != 1 || qubits[0] < 0 || qubits[0] >= num_qubits())
+            throw std::invalid_argument("RESET requires one valid qubit");
+        if (multi_shot && check_reset_reference)
+        {
+            if (!circuit->is_empty())
+            {
+                state->sim(circuit);
+                circuit->clear();
+            }
+            if (!state->reset_slice().pure_after(IdxType{1} << qubits[0]))
+                throw std::invalid_argument("--fidelity has no unique pure reference after an entangled RESET");
+        }
         circuit->RESET(qubits[0]);
+    }
     else if (gate_name == "SWAP")
         circuit->SWAP(qubits[0], qubits[1]);
     else if (gate_name == "SX")

@@ -30,6 +30,11 @@ namespace NWQSim
 
         ~SV_OMP() {} // virtual destructor
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, dim, 0, rng, true};
+        }
+
         ValType get_exp_z(const std::vector<size_t> &in_bits) override
         {
             double result = 0.0;
@@ -70,7 +75,7 @@ namespace NWQSim
                 for (int i = 0; i < n_gates; i++)
                 {
 
-                    auto g = gates[i];
+                    const auto &g = gates[i];
 
                     if (g.op_name == OP::C1)
                     {
@@ -79,10 +84,6 @@ namespace NWQSim
                     else if (g.op_name == OP::C2)
                     {
                         C2_GATE(g.gm_real, g.gm_imag, g.ctrl, g.qubit);
-                    }
-                    else if (g.op_name == OP::RESET)
-                    {
-                        RESET_GATE(g.qubit);
                     }
                     else if (g.op_name == OP::M)
                     {
@@ -421,65 +422,6 @@ namespace NWQSim
             BARR;
         }
 
-        //============== Reset ================
-        void RESET_GATE(const IdxType qubit) override
-        {
-            IdxType mask = ((IdxType)1 << qubit);
-#pragma omp for schedule(auto)
-            for (IdxType i = 0; i < ((IdxType)1 << n_qubits); i++)
-            {
-                if ((i & mask) == 0)
-                    m_real[i] = 0.;
-                else
-                    m_real[i] = (sv_real[i] * sv_real[i]) + (sv_imag[i] * sv_imag[i]); // square
-            }
-            BARR;
-            for (IdxType k = half_dim; k > 0; k >>= 1)
-            {
-#pragma omp for schedule(auto)
-                for (IdxType i = 0; i < k; i++)
-                {
-                    m_real[i] += m_real[i + k];
-                }
-                BARR;
-            }
-            ValType prob_of_one = m_real[0];
-            BARR;
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType normalize_factor = sqrt(1.0 - prob_of_one);
-#pragma omp for schedule(auto)
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-#pragma omp for schedule(auto)
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        IdxType dual_i = i ^ mask;
-                        sv_real[i] = sv_real[dual_i];
-                        sv_imag[i] = sv_imag[dual_i];
-                        sv_real[dual_i] = 0;
-                        sv_imag[dual_i] = 0;
-                    }
-                }
-            }
-            BARR;
-        }
         virtual ValType *get_real() const override { return sv_real; };
         virtual ValType *get_imag() const override { return sv_imag; };
     };

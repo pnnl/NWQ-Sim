@@ -144,6 +144,11 @@ namespace NWQSim
             cudaSafeCall(cudaMemset(m_imag, 0, sv_size_per_gpu));
         }
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, m_gpu, i_proc, rng, false, true, true, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
+        }
+
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
@@ -186,6 +191,10 @@ namespace NWQSim
                 return;
 
             assert(circuit->num_qubits() == n_qubits);
+            bool split_reset = false;
+            auto gates = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return sim_reset_trajectory(circuit);
             IdxType n_measures = prepare_measure(circuit->get_gates());
             std::vector<double> sim_times;
             double sim_time;
@@ -195,7 +204,6 @@ namespace NWQSim
             constexpr unsigned smem_size = 0;
             dim3 gridDim(1, 1, 1);
             state_io::collective(comm_global, [&] {
-                auto gates = fuse_circuit_sv(circuit);
                 n_gates = gates.size();
                 if (!n_gates)
                     return;
@@ -1404,103 +1412,6 @@ namespace NWQSim
             BARR_NVSHMEM;
         }
 
-        __device__ __inline__ void RESET_GATE(const IdxType qubit)
-        {
-            grid_group grid = this_grid();
-            const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            const IdxType per_pe_work = ((dim) >> (gpu_scale));
-            // ValType *m_real = m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-            {
-                IdxType idx = (i_proc)*per_pe_work + i;
-                if ((idx & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-            BARR_NVSHMEM;
-
-            // Parallel reduction
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                {
-                    IdxType local_gpu = i >> (lg2_m_gpu);
-                    if (local_gpu == i_proc)
-                    {
-                        IdxType local_idx = i & (m_gpu - 1);
-                        m_real[local_idx] += PGAS_G(m_real, i + k);
-                    }
-                }
-                BARR_NVSHMEM;
-            }
-
-            if (tid == 0 && i_proc != 0)
-                m_real[0] = PGAS_G(m_real, 0);
-            grid.sync();
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType factor = 1.0 / sqrt(1.0 - prob_of_one);
-                for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-                if (qubit >= lg2_m_gpu) // remote qubit, need switch
-                {
-                    // All PEs must read the reduced probability at PE 0 before
-                    // that PE reuses m_real for its partner's amplitudes.
-                    BARR_NVSHMEM;
-                    IdxType pair_gpu = (i_proc) ^ ((IdxType)1 << (qubit - (lg2_m_gpu)));
-                    assert(pair_gpu != i_proc);
-                    ValType *sv_real_remote = m_real;
-                    ValType *sv_imag_remote = m_imag;
-                    if (tid == 0)
-                        nvshmem_double_get(sv_real_remote, sv_real, per_pe_work, pair_gpu);
-                    if (tid == 0)
-                        nvshmem_double_get(sv_imag_remote, sv_imag, per_pe_work, pair_gpu);
-                    BARR_NVSHMEM;
-                    for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-                    {
-                        sv_real[i] = sv_real_remote[i];
-                        sv_imag[i] = sv_imag_remote[i];
-                    }
-                }
-                else
-                {
-                    for (IdxType i = tid; i < m_gpu; i += blockDim.x * gridDim.x)
-                    {
-                        if ((i & mask) == 0)
-                        {
-                            IdxType dual_i = i ^ mask;
-                            sv_real[i] = sv_real[dual_i];
-                            sv_imag[i] = sv_imag[dual_i];
-                            sv_real[dual_i] = 0;
-                            sv_imag[dual_i] = 0;
-                        }
-                    }
-                }
-            }
-            BARR_NVSHMEM;
-        }
-
         //============== SWAP Gate ================
         // This gate is for internal usage. It is used
         // when ctrl and target qubits are remote qubis, we then
@@ -1668,10 +1579,6 @@ namespace NWQSim
                 {
                     sv_gpu->C2V1_GATE(gm_real, gm_imag, ctrl, qubit);
                 }
-            }
-            else if (op_name == OP::RESET)
-            {
-                sv_gpu->RESET_GATE(qubit);
             }
             else if (op_name == OP::M)
             {

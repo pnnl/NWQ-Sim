@@ -102,6 +102,11 @@ namespace NWQSim
                 sv_real[0] = 1.;
         }
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, m_cpu, i_proc, rng, false, true, false, m_real, m_imag};
+        }
+
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
@@ -125,7 +130,10 @@ namespace NWQSim
         {
             IdxType origional_gates = circuit->num_gates();
 
-            std::vector<SVGate> gates = fuse_circuit_sv(circuit);
+            bool split_reset = false;
+            auto gates = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return sim_reset_trajectory(circuit);
 
             IdxType n_gates = gates.size();
             assert(circuit->num_qubits() == n_qubits);
@@ -278,7 +286,7 @@ namespace NWQSim
         std::mt19937 rng;
         std::uniform_real_distribution<ValType> uni_dist;
 
-        void simulation_kernel(std::vector<SVGate> gates)
+        void simulation_kernel(const std::vector<SVGate> &gates)
         {
 
             auto start = std::chrono::steady_clock::now();
@@ -290,7 +298,7 @@ namespace NWQSim
                 if (Config::PRINT_SIM_TRACE && i_proc == 0)
                     printProgressBar(i, n_gates, start);
 
-                auto g = gates[i];
+                const auto &g = gates[i];
 
                 // only need sync when operating on remote qubits
                 if ((g.ctrl >= lg2_m_cpu) || (g.qubit >= lg2_m_cpu))
@@ -298,11 +306,7 @@ namespace NWQSim
                     BARR_MPI;
                 }
 
-                if (g.op_name == OP::RESET)
-                {
-                    RESET_GATE(g.qubit);
-                }
-                else if (g.op_name == OP::M)
+                if (g.op_name == OP::M)
                 {
                     M_GATE(g.qubit);
                 }
@@ -1092,9 +1096,6 @@ namespace NWQSim
             for (IdxType i = 0; i < repetition; i++)
                 randoms[i] = uni_dist(rng);
 
-            const IdxType n_size = (IdxType)1 << (n_qubits);
-            ValType *m_real = this->m_real;
-
             ValType reduce = 0;
             ValType partial = 0;
             for (IdxType i = 0; i < m_cpu; i++)
@@ -1115,112 +1116,20 @@ namespace NWQSim
                 m_real[i] = m_real[i - 1] + ((sv_real[i - 1] * sv_real[i - 1]) + (sv_imag[i - 1] * sv_imag[i - 1]));
             BARR_MPI;
 
-            for (IdxType j = 0; j < n_size; j++)
+            // The last lower bound <= r owns this shot. upper_bound skips
+            // zero-width intervals, preserving the original [lower, upper)
+            // convention, random stream and cross-rank MAX reduction.
+            const double upper = i_proc + 1 == n_cpus ? 1.0 : partial;
+            for (IdxType i = 0; i < repetition; ++i)
             {
-                IdxType local_cpu = j >> (lg2_m_cpu);
-                IdxType local_j = j & (m_cpu - 1);
-                if (local_cpu == i_proc)
-                {
-                    ValType lower = LOCAL_G(m_real, j);
-                    ValType upper = 0;
-                    if (j + 1 == n_size)
-                        upper = 1.0; // last element
-                    else
-                        upper = (local_j + 1 == m_cpu) ? partial : m_real[local_j + 1]; // last element per node
-
-                    for (IdxType i = 0; i < repetition; i++)
-                    {
-                        ValType r = randoms[i];
-                        // all nodes store partial results locally. since other entires are all
-                        // zeros, we can do all-reduce to merge
-                        if (lower <= r && r < upper)
-                            results_local[i] = j;
-                    }
-                }
+                const double r = randoms[i];
+                if (r < m_real[0] || (r >= upper && r >= m_real[m_cpu - 1]))
+                    continue;
+                const auto end = std::upper_bound(m_real, m_real + m_cpu, r);
+                results_local[i] = i_proc * m_cpu + (end - m_real) - 1;
             }
             BARR_MPI;
             MPI_Allreduce(results_local, results, repetition, MPI_LONG_LONG, MPI_MAX, MPI_COMM_WORLD);
-        }
-
-        void RESET_GATE(const IdxType qubit)
-        {
-            const IdxType per_pe_work = ((dim) >> (cpu_scale));
-            ValType *m_real = this->m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            ValType sum = 0;
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < m_cpu; i++)
-            {
-                IdxType idx = (i_proc)*per_pe_work + i;
-                if ((idx & mask) != 0)
-                    sum += sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-            BARR_MPI;
-            MPI_Allreduce(&sum, &prob_of_one, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-            BARR_MPI;
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType factor = 1.0 / sqrt(1.0 - prob_of_one);
-                for (IdxType i = 0; i < m_cpu; i++)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-                if (qubit >= lg2_m_cpu) // remote qubit, need switch
-                {
-                    IdxType pair_cpu = (i_proc) ^ ((IdxType)1 << (qubit - (lg2_m_cpu)));
-                    assert(pair_cpu != i_proc);
-                    ValType *sv_real_remote = m_real;
-                    ValType *sv_imag_remote = m_imag;
-
-                    if (i_proc > pair_cpu)
-                    {
-                        MPI_Send(sv_real, per_pe_work, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                        MPI_Send(sv_imag, per_pe_work, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
-                        MPI_Recv(sv_real_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                        MPI_Recv(sv_imag_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    }
-                    else
-                    {
-                        MPI_Recv(sv_real_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                        MPI_Recv(sv_imag_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-
-                        MPI_Send(sv_real, per_pe_work, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD);
-                        MPI_Send(sv_imag, per_pe_work, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD);
-                    }
-                    BARR_MPI;
-                    memcpy(sv_real, sv_real_remote, per_pe_work * sizeof(ValType));
-                    memcpy(sv_imag, sv_imag_remote, per_pe_work * sizeof(ValType));
-                }
-                else // local (ensuring dual_i is local)
-                {
-                    for (IdxType i = 0; i < per_pe_work; i++)
-                    {
-                        if ((i & mask) == 0)
-                        {
-                            IdxType dual_i = i ^ mask;
-                            sv_real[i] = sv_real[dual_i];
-                            sv_imag[i] = sv_imag[dual_i];
-                            sv_real[dual_i] = 0;
-                            sv_imag[dual_i] = 0;
-                        }
-                    }
-                }
-            }
-            BARR_MPI;
         }
 
         //============== SWAP Gate ================

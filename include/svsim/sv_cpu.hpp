@@ -69,6 +69,11 @@ namespace NWQSim
             sv_real[0] = 1.;
         }
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, dim, 0, rng};
+        }
+
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
@@ -89,7 +94,10 @@ namespace NWQSim
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
-            std::vector<SVGate> gates = fuse_circuit_sv(circuit);
+            bool split_reset = false;
+            auto gates = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return sim_reset_trajectory(circuit);
             IdxType n_gates = gates.size();
             assert(circuit->num_qubits() == n_qubits);
             double sim_time;
@@ -189,7 +197,7 @@ namespace NWQSim
             int n_gates = gates.size();
             for (int i = 0; i < n_gates; i++)
             {
-                auto g = gates[i];
+                const auto &g = gates[i];
 
                 if (g.op_name == OP::C1)
                 {
@@ -198,10 +206,6 @@ namespace NWQSim
                 else if (g.op_name == OP::C2)
                 {
                     C2_GATE(g.gm_real, g.gm_imag, g.ctrl, g.qubit);
-                }
-                else if (g.op_name == OP::RESET)
-                {
-                    RESET_GATE(g.qubit);
                 }
                 else if (g.op_name == OP::M)
                 {
@@ -605,53 +609,9 @@ namespace NWQSim
             }
             o->exp_output = result;
         }
-        //============== Reset ================
-        virtual void RESET_GATE(const IdxType qubit)
-        {
-            IdxType mask = ((IdxType)1 << qubit);
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < ((IdxType)1 << n_qubits); i++)
-            {
-                if ((i & mask) != 0)
-                    prob_of_one += (sv_real[i] * sv_real[i]) + (sv_imag[i] * sv_imag[i]); // square
-            }
-            assert(prob_of_one <= 1.0);
-
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType normalize_factor = sqrt(1.0 - prob_of_one);
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        IdxType dual_i = i ^ mask;
-                        sv_real[i] = sv_real[dual_i];
-                        sv_imag[i] = sv_imag[dual_i];
-                        sv_real[dual_i] = 0;
-                        sv_imag[dual_i] = 0;
-                    }
-                }
-            }
-        }
 
         //============== Purity Check  ================
-        void Purity_Check(SVGate g, const IdxType t)
+        void Purity_Check(const SVGate &g, const IdxType t)
         {
             ValType purity = 0;
             for (IdxType i = 0; i < (((IdxType)1 << n_qubits)); i++)
