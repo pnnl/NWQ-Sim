@@ -128,30 +128,36 @@ __device__ double parity(unsigned long long num)
     return (0x6996 >> num) & 1;
 }
 
+// The grid is sized for occupancy. Each thread sums its entire stride
+// before contributing once to the expectation value.
+template <bool all_bits>
+__device__ inline void accumulate_exp_z(const size_t *in_bits, size_t in_bits_size,
+                                        const double *sv_real, const double *sv_imag,
+                                        double *result, unsigned long long dim)
+{
+    const auto block = blockIdx.x + 1ULL * gridDim.x * blockIdx.y;
+    const auto tid = threadIdx.x + block * blockDim.x;
+    const auto stride = 1ULL * gridDim.x * gridDim.y * blockDim.x;
+    if (tid >= dim)
+        return;
+
+    double sum = 0.0;
+    for (auto idx = tid; idx < dim; idx += stride)
+    {
+        const bool odd = all_bits ? parity(idx) != 0 : !hasEvenParity(idx, in_bits, in_bits_size);
+        sum += (odd ? -1.0 : 1.0) * (sv_real[idx] * sv_real[idx] + sv_imag[idx] * sv_imag[idx]);
+    }
+    atomicAdd(result, sum);
+}
+
 __global__ void gpu_exp_z_bits(const size_t *in_bits, size_t in_bits_size, const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim)
 {
-    unsigned long long idx = threadIdx.x + blockIdx.x * blockDim.x + blockIdx.y * blockDim.x * gridDim.x;
-
-    if (idx < dim)
-    {
-        double res = (hasEvenParity(idx, in_bits, in_bits_size) ? 1.0 : -1.0) *
-                     (sv_real[idx] * sv_real[idx] + sv_imag[idx] * sv_imag[idx]);
-
-        atomicAdd(result, res);
-    }
+    accumulate_exp_z<false>(in_bits, in_bits_size, sv_real, sv_imag, result, dim);
 }
 
 __global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim)
 {
-    unsigned long long idx = threadIdx.x + blockIdx.x * blockDim.x + blockIdx.y * blockDim.x * gridDim.x;
-
-    if (idx < dim)
-    {
-        bool parityVal = parity(idx);
-        double res = (parityVal ? -1.0 : 1.0) * (sv_real[idx] * sv_real[idx] + sv_imag[idx] * sv_imag[idx]);
-
-        atomicAdd(result, res);
-    }
+    accumulate_exp_z<true>(nullptr, 0, sv_real, sv_imag, result, dim);
 }
 
     
