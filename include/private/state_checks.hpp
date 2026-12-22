@@ -9,6 +9,12 @@ namespace NWQSim::state_checks
     // forward error bounds for circuits of arbitrary depth.
     constexpr double norm_tolerance = 1e-10;
 
+    inline void readout_probability(double probability)
+    {
+        if (!(probability >= 0.0 && probability <= 1.0))
+            throw std::invalid_argument("Readout probability must be finite and in [0,1]");
+    }
+
     inline void reset_masses(double other, double selected)
     {
         // The two disjoint sets exhaust the state. Allow the input norm

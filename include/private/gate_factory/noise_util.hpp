@@ -21,6 +21,7 @@
 #include <bitset>    //  std::bitset, used for the tensor product of superoperators
 
 #include "../../gate.hpp"
+#include "../state_checks.hpp"
 
 namespace NWQSim
 {
@@ -853,10 +854,8 @@ namespace NWQSim
                      double rd_len = 0.0, double T1 = INFINITY, double T2 = INFINITY)
     {
 
-        if (p_0g1 < 0.0 || p_0g1 > 1.0 || p_1g0 < 0.0 || p_1g0 > 1.0)
-        {
-            throw std::invalid_argument("Bit-flip probability should between 0 to 1.");
-        }
+        state_checks::readout_probability(p_0g1);
+        state_checks::readout_probability(p_1g0);
         if (rd_len < 0.0 || T1 < 0.0 || T2 < 0.0)
         {
             throw std::invalid_argument("Time parameter(s) should be non-negative.");

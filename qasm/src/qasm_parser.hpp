@@ -181,6 +181,8 @@ void qasm_parser::parse_qasm()
                     if (cur_inst[1].value != "RESET")
                     {
                         cur_gate.noise_value = stod(cur_inst[3].value);
+                        if (std::isnan(cur_gate.noise_value))
+                            throw std::invalid_argument("MODIFY_NOISE does not accept NaN");
                     }
 
                     for (size_t j = 0; j < qubits.second.size(); j++)

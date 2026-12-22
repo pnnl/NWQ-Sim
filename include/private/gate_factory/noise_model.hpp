@@ -11,6 +11,7 @@
 #include <regex>   // For regex to clean up the scientific notation string
 
 #include "../nlohmann/json.hpp"
+#include "../state_checks.hpp"
 #include "../../nwq_util.hpp"
 
 using json = nlohmann::json;
@@ -266,15 +267,17 @@ namespace NWQSim
                 auto found = entries.find(key);
                 if (found == entries.end())
                     throw std::invalid_argument("Unknown noise parameter: " + mod_noise + " for " + key);
+                double next = value;
                 if (mod_op == "reset")
-                    found->second = defaults.at(keyword).at(key);
-                else if (mod_op == "set")
-                    found->second = value;
-                else
+                    next = defaults.at(keyword).at(key);
+                else if (mod_op == "scale")
                 {
                     const double scaled = found->second * value;
-                    found->second = is_gate ? std::min(scaled, 1.0) : scaled;
+                    next = is_gate ? std::min(scaled, 1.0) : scaled;
                 }
+                if (keyword == PROB_MEAS0_PREP1_KEY || keyword == PROB_MEAS1_PREP0_KEY)
+                    state_checks::readout_probability(next);
+                found->second = next;
             };
 
             if (is_gate && (gate_name == "cx" || gate_name == "ecr"))
