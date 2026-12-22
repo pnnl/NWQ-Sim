@@ -67,9 +67,15 @@ namespace NWQSim
             {
                 if (gate.op_name != OP::RESET)
                 {
-                    if (measurements)
-                        slots += gate.op_name == OP::M ? 1 : gate.op_name == OP::MA ? gate.repetition : 0;
                     segment->gates->push_back(gate);
+                    if (measurements && (gate.op_name == OP::M || gate.op_name == OP::MA))
+                    {
+                        slots += gate.op_name == OP::M ? 1 : gate.repetition;
+                        // Host backends replace their result buffer at each measurement.
+                        // GPU backends retain all slots for the entire segment.
+                        if (!slice.device)
+                            flush();
+                    }
                     continue;
                 }
                 flush();
