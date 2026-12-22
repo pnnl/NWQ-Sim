@@ -262,38 +262,41 @@ namespace NWQSim
                 throw std::invalid_argument("Unknown noise type: " + mod_noise);
             }
 
-            auto update = [&](auto &parameters, const auto &defaults, const std::string &key) {
-                auto &entries = parameters.at(keyword);
+            const bool pair = is_gate && (gate_name == "cx" || gate_name == "ecr");
+            auto &entries = (is_gate ? gate_parameters : qubit_parameters).at(keyword);
+            const auto &defaults = is_gate ? default_gate_parameters : default_qubit_parameters;
+            // Only multi-target edits need staging. Repeated targets see earlier edits.
+            std::map<std::string, double> pending;
+            auto update = [&](const std::string &key) {
                 auto found = entries.find(key);
                 if (found == entries.end())
                     throw std::invalid_argument("Unknown noise parameter: " + mod_noise + " for " + key);
+                double &current = pair || qubit_list.size() == 1
+                    ? found->second : pending.try_emplace(key, found->second).first->second;
                 double next = value;
                 if (mod_op == "reset")
                     next = defaults.at(keyword).at(key);
                 else if (mod_op == "scale")
                 {
-                    const double scaled = found->second * value;
+                    const double scaled = current * value;
                     next = is_gate ? std::min(scaled, 1.0) : scaled;
                 }
                 if (keyword == PROB_MEAS0_PREP1_KEY || keyword == PROB_MEAS1_PREP0_KEY)
                     state_checks::readout_probability(next);
-                found->second = next;
+                current = next;
             };
 
-            if (is_gate && (gate_name == "cx" || gate_name == "ecr"))
+            if (pair)
             {
                 if (qubit_list.size() != 2)
                     throw std::invalid_argument("Two-qubit noise modification requires two qubits");
-                update(gate_parameters, default_gate_parameters, get_gate_name(gate_name, qubit_list[1], qubit_list[0]));
+                update(get_gate_name(gate_name, qubit_list[1], qubit_list[0]));
                 return;
             }
             for (auto qubit : qubit_list)
-            {
-                if (is_gate)
-                    update(gate_parameters, default_gate_parameters, get_gate_name(gate_name, qubit, -1));
-                else
-                    update(qubit_parameters, default_qubit_parameters, get_physical_qubit(qubit));
-            }
+                update(is_gate ? get_gate_name(gate_name, qubit, -1) : get_physical_qubit(qubit));
+            for (const auto &entry : pending)
+                entries.at(entry.first) = entry.second;
         }
 
         // Method to print the contents of the noise profile

@@ -856,12 +856,12 @@ namespace NWQSim
 
         state_checks::readout_probability(p_0g1);
         state_checks::readout_probability(p_1g0);
-        if (rd_len < 0.0 || T1 < 0.0 || T2 < 0.0)
+        if (!(rd_len >= 0.0 && T1 >= 0.0 && T2 >= 0.0))
         {
             throw std::invalid_argument("Time parameter(s) should be non-negative.");
         }
         // If no error
-        if (p_0g1 == 0.0 && p_1g0 == 0.0)
+        if (p_0g1 == 0.0 && p_1g0 == 0.0 && rd_len == 0.0)
         { // identity
             for (int i = 0; i < 4; i++)
             {
@@ -907,8 +907,11 @@ namespace NWQSim
 
             addTRErr1Q(rd_len, T1, T2, ideal_gate, tr_sp, false);
 
-            // compute final superoperator
-            dotProd(sp[0], tr_sp[0], sp[0], 4); // dot product the noise superoperator and ideal-gate superoperator
+            // Relaxation precedes readout. dotProd overwrites its output as it goes.
+            std::complex<double> combined[4][4];
+            dotProd(sp[0], tr_sp[0], combined[0], 4);
+            for (int i = 0; i < 4; ++i)
+                std::copy_n(combined[i], 4, sp[i]);
         }
     }
 };
