@@ -189,6 +189,8 @@ else()
     )
 endif()
 
+# Public headers use C++17 inline variables across translation units.
+target_compile_features(nwqsim INTERFACE cxx_std_17)
 add_library(nwqsim::nwqsim ALIAS nwqsim)
 
 

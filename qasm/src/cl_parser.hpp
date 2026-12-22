@@ -81,7 +81,7 @@ public:
         add_option("all_tests", 'a', "", "Run all available testing benchmarks", "", false); // Boolean flag, no argument
 
         // Circuit execution options
-        add_option("shots", 's', "1024", "Specify the number of shots", "SHOTS", true);
+        add_option("shots", 's', "1024", "Specify a positive number of shots", "SHOTS", true);
         add_option("backend", 'b', "cpu", "Specify the simulation backend", "BACKEND", true);
         add_option("sim", 0, "sv", "Specify the simulation method", "METHOD", true);             // Long flag only
         add_option("basis", 0, "", "Run the test benchmark using basis gates", "", false);       // Boolean flag, no argument

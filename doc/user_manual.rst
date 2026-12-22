@@ -261,6 +261,9 @@ command-line arguments:
 -  ``--json_string <STR>``: Executes simulation using the provided JSON
    string (Qiskit Qobj format).
 
+   Qobj statevector output uses ``state_vector=[...]`` in basis index order
+   on all backends. MPI streams the amplitudes to rank zero in bounded chunks.
+
 -  ``-t, --test <INT>``: Runs the testing benchmarks for the specific
    index provided.
 
@@ -279,7 +282,7 @@ command-line arguments:
 -  ``-b, --backend <BACKEND>``: Sets the backend for your program to the
    specified one. The backend name string is case-insensitive.
 
--  ``-s, --shots <SHOTS>``: Configures the total number of shots.
+-  ``-s, --shots <SHOTS>`` sets the number of shots to a positive integer.
 
 -  ``--disable_fusion``: Disables gate fusion during simulation.
 
@@ -300,7 +303,11 @@ command-line arguments:
 
 -  ``--device <FILE_PATH>``: Sets the path to a device configuration
    JSON file for density matrix simulation. This automatically selects
-   the Density Matrix simulator.
+   the Density Matrix simulator. With explicit measurements, readout noise
+   acts on the measured qubits at each measurement. Without explicit
+   measurements, the simulator samples all qubits. Changes made by
+   ``MODIFY_NOISE`` persist across intermediate measurements in the same
+   shot. Each shot starts with the original calibration.
 
 -  ``--layout <FILE_PATH>``: Specifies the path to a JSON file mapping
    logical qubits to physical qubits.
@@ -326,10 +333,14 @@ command-line arguments:
       Use ``--init_format sv``. With ``--dump_file``, the output is the
       density matrix.
 
--  ``--metrics``: Prints the metrics of the executed circuit.
+-  ``--metrics`` prints circuit metrics and skips simulation for QASM or
+   Qobj input. With ``--test`` or ``--all_tests``, the selected benchmarks
+   still run with the requested simulation method and device profile.
 
 -  ``--init_file <FILE_PATH>`` loads a binary state in the format described
    below. The file length must match the circuit and input format exactly.
+   A statevector must have finite squared norm within ``1e-10`` of one.
+   The loader rejects invalid vectors without rescaling them.
 
 -  ``--init_format <sv|dm>`` defaults to the requested ``--sim`` value
    (``sv`` by default), even when ``--device`` enables density-matrix

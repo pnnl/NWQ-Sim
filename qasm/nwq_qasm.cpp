@@ -8,6 +8,10 @@
 #include "config.hpp"
 #include "backendManager.hpp"
 #include "state.hpp"
+#include "private/state_io.hpp"
+#ifdef MPI_ENABLED
+#include "private/mpi_state_io.hpp"
+#endif
 #include "nwq_util.hpp"
 /**************************************************************************/
 
@@ -24,6 +28,18 @@ ValType pass_threshold = 0.98;
 ValType run_brnchmark(std::string backend, IdxType index, IdxType total_shots, std::string simulation_method, bool is_basis);
 void print_result(bool is_qobj, map<string, IdxType> *counts, std::shared_ptr<NWQSim::QuantumState> state, IdxType total_shots, std::string prefix = "");
 
+// A failed local input must stop all ranks before any of them enters
+// the backend constructor or the next simulation collective.
+template <typename Operation>
+static void load_inputs(const std::string &backend, Operation operation)
+{
+#ifdef MPI_ENABLED
+    if (backend == "MPI" || backend == "NVGPU_MPI")
+        return state_io::collective(MPI_COMM_WORLD, operation);
+#endif
+    operation();
+}
+
 static int run_qasm(int argc, char **argv)
 {
     // Create a Config object to parse command-line arguments
@@ -37,7 +53,11 @@ static int run_qasm(int argc, char **argv)
     }
 
     // Fetch and set configuration values
-    IdxType total_shots = std::stoll(config_parser.get_value("shots"));
+    const std::string shots = config_parser.get_value("shots");
+    size_t parsed = 0;
+    IdxType total_shots = std::stoll(shots, &parsed);
+    if (parsed != shots.size() || total_shots < 1)
+        throw std::invalid_argument("--shots must be a positive integer");
     std::string backend = config_parser.get_value("backend");
     std::transform(backend.begin(), backend.end(), backend.begin(),
                        [](unsigned char c)
@@ -50,7 +70,13 @@ static int run_qasm(int argc, char **argv)
     std::string dump_file = config_parser.get_value("dump_file");
     bool report_fidelity = config_parser.is_flag_set("fidelity");
 
-    bool print_metrics = config_parser.is_flag_set("metrics");
+    const auto qasm_file = config_parser.get_value("qasm_file");
+    const auto qasm_string = config_parser.get_value("qasm_string");
+    const auto json_file = config_parser.get_value("json_file");
+    const auto json_string = config_parser.get_value("json_string");
+    const bool has_circuit = !qasm_file.empty() || !qasm_string.empty() || !json_file.empty() || !json_string.empty();
+    // Only an explicit circuit can use the metrics-only early return.
+    const bool print_metrics = has_circuit && config_parser.is_flag_set("metrics");
 
     // Handle init_format, fallback to simulation_method if empty
     std::string init_format = config_parser.get_value("init_format").empty() ? simulation_method : config_parser.get_value("init_format");
@@ -110,34 +136,8 @@ static int run_qasm(int argc, char **argv)
         config_parser.print_configurations();
     }
 
-    qasm_parser parser;
-    bool is_qobj = false;
-
-    // Load the circuit from either a QASM file, QAQM string, JSON file, or JSON string
-    if (config_parser.get_value("qasm_file") != "")
+    if (!has_circuit)
     {
-        std::string qasmFileStr = config_parser.get_value("qasm_file");
-        parser.load_qasm_file(qasmFileStr);
-    }
-    else if (config_parser.get_value("qasm_string") != "")
-    {
-        std::string qasmString = config_parser.get_value("qasm_string");
-        parser.load_qasm_string(qasmString + ";\n");
-    }
-    else if (config_parser.get_value("json_file") != "")
-    {
-        std::string qobjFileStr = config_parser.get_value("json_file");
-        parser.load_qobj_file(qobjFileStr);
-        is_qobj = true;
-    }
-    else if (config_parser.get_value("json_string") != "")
-    {
-        std::string qobjString = config_parser.get_value("json_string");
-        parser.load_qobj_string(qobjString);
-        is_qobj = true;
-    }
-    else
-    { // no input file, check if benchmark is set
         if (config_parser.get_value("test") != "")
         {
             total_shots = 16384; // for verification
@@ -166,6 +166,32 @@ static int run_qasm(int argc, char **argv)
 
         return 0;
     }
+
+    qasm_parser parser;
+    const bool is_qobj = qasm_file.empty() && qasm_string.empty();
+    load_inputs(backend, [&] {
+        if (!qasm_file.empty())
+            parser.load_qasm_file(qasm_file);
+        else if (!qasm_string.empty())
+            parser.load_qasm_string(qasm_string + ";\n");
+        else if (!json_file.empty())
+            parser.load_qobj_file(json_file);
+        else
+            parser.load_qobj_string(json_string);
+
+        if (print_metrics)
+            return;
+        const bool dm = report_fidelity || simulation_method == "dm";
+        state_io::plane_size(parser.num_qubits(), dm);
+        if (!init_file.empty())
+        {
+            if (init_format != "sv" && !(dm && init_format == "dm"))
+                throw std::invalid_argument(dm ? "--init_format must be sv or dm" : "Statevector simulation requires --init_format sv");
+            // Reject a missing or mismatched file before allocating the state.
+            // The actual read checks the extent again on its own open stream.
+            state_io::open_input(init_file, state_io::plane_size(parser.num_qubits(), init_format == "dm"));
+        }
+    });
 
     if (print_metrics)
     {
@@ -271,15 +297,15 @@ ValType run_brnchmark(std::string backend, IdxType index, IdxType total_shots, s
         ss_file << "../data/benchmarks/circuits/" << index << ".qasm";
         ss_result << "../data/benchmarks/results/" << index << "_result.txt";
     }
-    ifstream resultFile(ss_result.str().c_str());
-    if (!resultFile)
-    {
-        printf("%s\n", "Could not open result file\n");
-        return -1;
-    }
+    ifstream resultFile;
     qasm_parser parser;
-    parser.load_qasm_file(ss_file.str().c_str());
-    // Create the backend
+    load_inputs(backend, [&] {
+        resultFile.open(ss_result.str());
+        if (!resultFile)
+            throw std::runtime_error("Cannot open benchmark results " + ss_result.str());
+        parser.load_qasm_file(ss_file.str());
+        state_io::plane_size(parser.num_qubits(), simulation_method == "dm");
+    });
     std::shared_ptr<NWQSim::QuantumState> state = BackendManager::create_state(backend, parser.num_qubits(), simulation_method);
     if (!state)
     {

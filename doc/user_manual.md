@@ -203,6 +203,8 @@ Run the executable program with the desired command-line arguments to adjust pro
 
 - `--json_string <STR>`: Executes simulation using the provided JSON string (Qiskit Qobj format).
 
+  Qobj statevector output uses `state_vector=[...]` in basis index order on all backends. MPI streams the amplitudes to rank zero in bounded chunks.
+
 - `-t, --test <INT>`: Runs the testing benchmarks for the specific index provided.
 
 - `-a, --all_tests`: Runs all available testing benchmarks.
@@ -217,7 +219,7 @@ Run the executable program with the desired command-line arguments to adjust pro
 
 - `-b, --backend <BACKEND>`: Selects the backend (case-insensitive). OpenMP and MPI support only statevector simulation. Use `-b CPU` for density-matrix simulation on a CPU.
 
-- `-s, --shots <SHOTS>`: Configures the total number of shots.
+- `-s, --shots <SHOTS>` sets the number of shots to a positive integer.
 
 - `--disable_fusion`: Disables gate fusion during simulation.
 
@@ -233,6 +235,8 @@ Run the executable program with the desired command-line arguments to adjust pro
 
 - `--device <FILE_PATH>`: Loads a device calibration JSON file, enables noise and selects density-matrix simulation. Use basis gates supported by the noise model and two-qubit operations on pairs present in the calibration. See the [IBMQ basis gate table](../README.md#noisy-simulation-for-ibmq-devices).
 
+  With explicit measurements, readout noise acts on the measured qubits at each measurement. Without explicit measurements, the simulator samples all qubits. Changes made by `MODIFY_NOISE` persist across intermediate measurements in the same shot. Each shot starts with the original calibration.
+
 - `--layout <FILE_PATH>`: Specifies the path to a JSON file mapping logical qubits to physical qubits.
 
 - `--layout_str <STR>`: Specifies a string format mapping logical qubits to physical qubits.
@@ -244,9 +248,9 @@ Run the executable program with the desired command-line arguments to adjust pro
   - With `--backend NVGPU_MPI`, only rank 0 runs the reference. All ranks run the density-matrix simulation. Each GPU needs space for at least one complete row in its local partition, so use at most `2^n` GPUs for n qubits.
   - With `--init_file`, both simulations start from the same pure state. Use `--init_format sv`. With `--dump_file`, the output is the density matrix.
 
-- `--metrics`: Prints the metrics of the executed circuit.
+- `--metrics` prints circuit metrics and skips simulation for QASM or Qobj input. With `--test` or `--all_tests`, the selected benchmarks still run with the requested simulation method and device profile.
 
-- `--init_file <FILE_PATH>` loads a binary state in the format described below. The file length must match the circuit and input format exactly.
+- `--init_file <FILE_PATH>` loads a binary state in the format described below. The file length must match the circuit and input format exactly. A statevector must have finite squared norm within `1e-10` of one. The loader rejects invalid vectors without rescaling them.
 
 - `--init_format <sv|dm>` defaults to the requested `--sim` value (`sv` by default), even when `--device` enables density-matrix simulation. The statevector simulator accepts `sv`. The density-matrix simulator accepts `dm` or constructs a pure-state density matrix from `sv`.
 

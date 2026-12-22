@@ -78,7 +78,7 @@ namespace NWQSim
         {
             if (format != "sv")
                 throw std::invalid_argument("SV-Sim requires an initial state in sv format");
-            state_io::read(fpath, sv_real, sv_imag, sv_size);
+            state_io::read_vector(fpath, sv_real, sv_imag, sv_size);
         }
 
         void dump_res_state(std::string outpath) override
@@ -158,13 +158,7 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            IdxType num = ((IdxType)1 << n_qubits);
-            printf("\nstate_vector=[");
-            for (IdxType i = 0; i < num; i++)
-            {
-                printf("%lf+%lfj, ", sv_real[i], sv_imag[i]);
-            }
-            printf("]\n");
+            state_io::print_vector(sv_real, sv_imag, dim);
         }
 
     protected:

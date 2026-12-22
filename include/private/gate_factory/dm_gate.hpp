@@ -13,6 +13,7 @@
 #include <vector>    // std::vector, to tell if a gate is 1 or 2 qubits
 #include <algorithm> // std::find
 #include <complex>
+#include <memory>
 
 #include "noise_util.hpp"
 #include "noise_model.hpp"
@@ -24,29 +25,26 @@
 
 namespace NWQSim
 {
-    DMGate generateDMGate(const NoiseModel &noise_model, OP gate_op, int q1, int q2, double theta);
-    void getMeasureSP(const NoiseModel &noise_model, std::complex<double> *gate_sp, int qubit_index, bool relaxation_noise = false);
+    inline DMGate generateDMGate(const NoiseModel &noise_model, OP gate_op, int q1, int q2, double theta);
+    inline void getMeasureSP(const NoiseModel &noise_model, std::complex<double> *gate_sp, int qubit_index, bool relaxation_noise = false);
 
-    std::vector<DMGate> getDMGates(std::vector<Gate> gates, const IdxType n_qubits)
+    inline std::vector<DMGate> getDMGates(const std::vector<Gate> &gates, IdxType n_qubits,
+                                           std::unique_ptr<NoiseModel> &active_noise)
     {
         std::vector<DMGate> sim_dm_gates;
 
         if (!Config::ENABLE_NOISE)
         {
-            for (auto &g : gates)
+            for (const auto &g : gates)
             {
-                if (g.op_name == OP::DELAY)
-                    g.op_name = OP::ID;
-                else if (g.op_name == OP::CRI || g.op_name == OP::C1 || g.op_name == OP::C2 ||
-                         g.op_name == OP::C4 || g.op_name == OP::EXPECT)
+                if (g.op_name == OP::CRI || g.op_name == OP::C1 || g.op_name == OP::C2 ||
+                    g.op_name == OP::C4 || g.op_name == OP::EXPECT)
                     throw std::invalid_argument("Unsupported density-matrix operation: " + std::string(OP_NAMES[g.op_name]));
             }
 
             sim_dm_gates.reserve(gates.size());
             for (const auto &g : GateFactory::getInstance().getSVGates(gates))
             {
-                if (g.op_name == OP::MOD_NOISE)
-                    continue;
                 if (g.op_name == OP::M || g.op_name == OP::MA || g.op_name == OP::RESET)
                 {
                     sim_dm_gates.emplace_back(g.op_name, g.qubit, g.ctrl);
@@ -66,7 +64,12 @@ namespace NWQSim
             return sim_dm_gates;
         }
 
-        NoiseModel noise_model(Config::device_noise_file, Config::device_layout_file, Config::device_layout_str);
+        // A measurement can split one shot into several calls to sim().
+        // Keep modifications through those calls, until the state is reinitialized.
+        if (!active_noise)
+            active_noise = std::make_unique<NoiseModel>(Config::device_noise_file, Config::device_layout_file,
+                                                        Config::device_layout_str);
+        NoiseModel &noise_model = *active_noise;
 
         if (n_qubits > noise_model.get_num_qubits())
         {
@@ -84,37 +87,28 @@ namespace NWQSim
             {
                 sim_dm_gates.push_back(DMGate(OP::RESET, g.qubit, g.ctrl));
             }
-            else if (g.op_name == OP::M)
+            else if (g.op_name == OP::M || g.op_name == OP::MA)
             {
-                if (Config::ENABLE_NOISE)
+                // Sampling an entire basis index must not add noise to wires
+                // the circuit never measured, or repeat an earlier readout.
+                auto readout = [&](IdxType wire) {
+                    std::complex<double> channel[4][4] = {};
+                    getMeasureSP(noise_model, channel[0], wire);
+                    sim_dm_gates.emplace_back(OP::C2, wire, -1);
+                    sim_dm_gates.back().set_gm(channel[0], 4);
+                };
+                if (g.op_name == OP::M)
                 {
-                    std::complex<double> noisy_operator[4][4] = {};
-                    getMeasureSP(noise_model, noisy_operator[0], g.qubit);
-
-                    DMGate noisy_dm_gate(OP::C2, g.qubit, g.ctrl);
-                    noisy_dm_gate.set_gm(noisy_operator[0], 4);
-
-                    sim_dm_gates.push_back(noisy_dm_gate);
+                    readout(g.qubit);
+                    sim_dm_gates.emplace_back(OP::M, g.qubit, g.ctrl);
                 }
-
-                sim_dm_gates.push_back(DMGate(OP::M, g.qubit, g.ctrl));
-            }
-            else if (g.op_name == OP::MA)
-            {
-                if (Config::ENABLE_NOISE)
+                else
                 {
-                    for (IdxType i = 0; i < n_qubits; i++)
-                    {
-                        std::complex<double> noisy_operator[4][4] = {};
-                        getMeasureSP(noise_model, noisy_operator[0], i);
-
-                        DMGate noisy_dm_gate(OP::C2, i, g.ctrl);
-                        noisy_dm_gate.set_gm(noisy_operator[0], 4);
-
-                        sim_dm_gates.push_back(noisy_dm_gate);
-                    }
+                    for (IdxType i = 0; i < n_qubits; ++i)
+                        if (g.readout_mask & (uint64_t{1} << i))
+                            readout(i);
+                    sim_dm_gates.emplace_back(OP::MA, g.repetition, g.ctrl);
                 }
-                sim_dm_gates.push_back(DMGate(OP::MA, g.repetition, g.ctrl));
             }
             else
             {
@@ -122,6 +116,12 @@ namespace NWQSim
             }
         }
         return sim_dm_gates;
+    }
+
+    inline std::vector<DMGate> getDMGates(const std::vector<Gate> &gates, IdxType n_qubits)
+    {
+        std::unique_ptr<NoiseModel> noise;
+        return getDMGates(gates, n_qubits, noise);
     }
 
     // Create gate error superoperator
@@ -135,7 +135,7 @@ namespace NWQSim
      * @param q1 the (first) qubit that the gate applied on. For 1-qubit gate, just fill this parameter and ignore the next parameter.
      * @param q2 the second qubit that a two-qubit gate applied on. It is only used for a two-qubit gate.
      */
-    DMGate generateDMGate(const NoiseModel &noise_model, OP gate_op, int q1, int q2, double theta)
+    inline DMGate generateDMGate(const NoiseModel &noise_model, OP gate_op, int q1, int q2, double theta)
     {
         std::string gate_name(OP_NAMES[gate_op]);
         std::transform(gate_name.begin(), gate_name.end(), gate_name.begin(), [](unsigned char c)
@@ -306,10 +306,10 @@ namespace NWQSim
      * @param qubit_index the measured qubit
      * @param relaxation_noise if the relaxation noise should be added. Defult is false, since the parameter estimation usually already consider this part
      */
-    void getMeasureSP(const NoiseModel &noise_model,
-                      std::complex<double> *gate_sp,
-                      int qubit_index,
-                      bool relaxation_noise)
+    inline void getMeasureSP(const NoiseModel &noise_model,
+                             std::complex<double> *gate_sp,
+                             int qubit_index,
+                             bool relaxation_noise)
     {
         if (qubit_index < 0)
         {

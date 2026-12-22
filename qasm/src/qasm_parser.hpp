@@ -50,7 +50,7 @@ private:
 
     map<string, defined_gate> list_defined_gates;
     vector<qasm_gate> *list_gates = NULL;
-    vector<qasm_gate> list_buffered_measure;
+    uint64_t terminal_readout = 0;
 
     IdxType global_qubit_offset = 0;
 
@@ -350,7 +350,9 @@ void qasm_parser::print_metrics()
 
 void qasm_parser::load_qasm_file(const std::string filename)
 {
-    qasmStreamPtr = std::make_unique<std::ifstream>(std::ifstream(filename));
+    qasmStreamPtr = std::make_unique<std::ifstream>(filename);
+    if (!*qasmStreamPtr)
+        throw runtime_error("Cannot open QASM file " + filename);
     parse_qasm();
 }
 
@@ -503,7 +505,9 @@ void qasm_parser::parse_qobj()
 
 void qasm_parser::load_qobj_file(const std::string filename)
 {
-    qobjStreamPtr = std::make_unique<std::ifstream>(std::ifstream(filename, ios::binary));
+    qobjStreamPtr = std::make_unique<std::ifstream>(filename, ios::binary);
+    if (!*qobjStreamPtr)
+        throw runtime_error("Cannot open Qobj file " + filename);
     parse_qobj();
 }
 
@@ -797,7 +801,12 @@ void qasm_parser::classify_measurements()
 
             // Measured classical registers are the output (don't measure all qubits)
             measure_all = false;
-            if (!final_measurements)
+            if (final_measurements)
+            {
+                if (it->measured_qubit_index >= 0 && it->measured_qubit_index < 64)
+                    terminal_readout |= uint64_t{1} << it->measured_qubit_index;
+            }
+            else
                 multi_shot = true; // If there are intermediate measurements, we need to run the circuit multiple times
         }
         else
@@ -815,6 +824,8 @@ void qasm_parser::classify_measurements()
 
 map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format, IdxType repetition)
 {
+    if (repetition < 1)
+        throw std::invalid_argument("--shots must be positive");
     if (multi_shot && !measure_all)
     {
         // Mid-circuit measurements store their outcomes in the classical
@@ -884,7 +895,7 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
         }
     }
 
-    circuit->MA(repetition);
+    circuit->MA(repetition, measure_all ? ~uint64_t{0} : terminal_readout);
     state->sim(circuit);
 
     return state->get_results();
@@ -900,14 +911,12 @@ void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<N
     {
         if (!gate.final_measurements)
         {
-            if (!circuit->is_empty())
-            {
-                state->sim(circuit);
-                circuit->clear();
-            }
-
-            // Measure and update creg value for intermediate measurements
-            IdxType result = state->measure(gate.measured_qubit_index);
+            // Let the same gate factory apply calibration to both mid-circuit
+            // and final measurements, including changes earlier in this shot.
+            circuit->M(gate.measured_qubit_index);
+            state->sim(circuit);
+            IdxType result = state->get_results()[0];
+            circuit->clear();
 
             list_cregs.at(gate.creg_name).val = modifyBit(list_cregs.at(gate.creg_name).val, gate.creg_index, result);
             list_cregs.at(gate.creg_name).qubit_indices[gate.creg_index] = UN_DEF;

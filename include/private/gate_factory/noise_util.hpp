@@ -25,7 +25,7 @@
 namespace NWQSim
 {
     // Records all names of 2 qubit gates
-    std::vector<OP> gates2q{OP::CX, OP::ECR};
+    inline std::vector<OP> gates2q{OP::CX, OP::ECR};
 
     //================ Set gates =================
     inline void set_X(std::complex<double> *res)
@@ -94,7 +94,7 @@ namespace NWQSim
      * @param dim
      * @return double
      */
-    double procFid(std::complex<double> *noise_sp, int dim)
+    inline double procFid(std::complex<double> *noise_sp, int dim)
     {
         double trace = 0.0;
         double rate = 1.0 / dim;
@@ -115,7 +115,7 @@ namespace NWQSim
      * @param dim
      * @return double
      */
-    double aveGateFid(std::complex<double> *noise_sp, int dim)
+    inline double aveGateFid(std::complex<double> *noise_sp, int dim)
     { // note, dim is dimension of superoperator, which is square of state_dim
         double state_dim = std::sqrt(dim);
         double process_fidelity = procFid(noise_sp, dim);
@@ -132,7 +132,7 @@ namespace NWQSim
 
     //--------------------------------- Constants --------------------------------------
     // Pauli matrices I, X, Y, Z
-    std::complex<double> pauliMats[4][2][2] = {
+    inline std::complex<double> pauliMats[4][2][2] = {
         {{{1, 0}, {0, 0}}, {{0, 0}, {1, 0}}},  // Pauli-I
         {{{0, 0}, {1, 0}}, {{1, 0}, {0, 0}}},  // Pauli-X
         {{{0, 0}, {0, -1}}, {{0, 1}, {0, 0}}}, // Pauli-Y
@@ -140,7 +140,7 @@ namespace NWQSim
     };
 
     // Thermal relaxation error operators
-    std::complex<double> trMats[3][2][2] = {
+    inline std::complex<double> trMats[3][2][2] = {
         {{{1, 0}, {0, 0}}, {{0, 0}, {1, 0}}},  // Pauli-I
         {{{1, 0}, {0, 0}}, {{0, 0}, {-1, 0}}}, // Pauli-Z
         {{{1, 0}, {0, 0}}, {{0, 0}, {0, 0}}},  // 0-State
@@ -151,7 +151,7 @@ namespace NWQSim
     /**
      *  Printing out gate according to scientific format.
      */
-    void printGate(std::complex<double> *mat, int dim)
+    inline void printGate(std::complex<double> *mat, int dim)
     {
         std::cout.precision(std::numeric_limits<double>::max_digits10 - 1);
         for (int x = 0; x < dim; x++)
@@ -196,7 +196,7 @@ namespace NWQSim
     /**
      * Dot product between square matrices A.B = res
      */
-    void dotProd(std::complex<double> *A, std::complex<double> *B, std::complex<double> *res, int dim)
+    inline void dotProd(std::complex<double> *A, std::complex<double> *B, std::complex<double> *res, int dim)
     {
         for (int i = 0; i < dim; i++)
         {
@@ -214,7 +214,7 @@ namespace NWQSim
     /**
      * Conjugate transpose A^\dagger = res
      */
-    void dagger(std::complex<double> *A, std::complex<double> *res, int dim)
+    inline void dagger(std::complex<double> *A, std::complex<double> *res, int dim)
     {
         for (int i = 0; i < dim; i++)
         {
@@ -228,7 +228,7 @@ namespace NWQSim
     /**
      * Conjugate \bar{A} = res
      */
-    void conjbar(std::complex<double> *A, std::complex<double> *res, int dim)
+    inline void conjbar(std::complex<double> *A, std::complex<double> *res, int dim)
     {
         for (int i = 0; i < dim; i++)
         {
@@ -247,7 +247,7 @@ namespace NWQSim
      * @param sp_ops  Where to store the Liouville-Superoperator, std::complex<double> sp_ops[4][4]
      * @param n_ops number of Kraus operators
      */
-    void kr2sp1Q(std::complex<double> kr_chnnl_ops[][2][2], std::complex<double> sp_ops[4][4], int n_ops)
+    inline void kr2sp1Q(std::complex<double> kr_chnnl_ops[][2][2], std::complex<double> sp_ops[4][4], int n_ops)
     {
         const int mat_dim = 2;
         const int big_dim = mat_dim * mat_dim;
@@ -279,7 +279,7 @@ namespace NWQSim
 
     // 2-Qubit version
     // The only difference is different mat_dim
-    void kr2sp2Q(std::complex<double> kr_chnnl_ops[][4][4], std::complex<double> sp_ops[16][16], int n_ops)
+    inline void kr2sp2Q(std::complex<double> kr_chnnl_ops[][4][4], std::complex<double> sp_ops[16][16], int n_ops)
     {
         const int mat_dim = 4;
         const int big_dim = mat_dim * mat_dim;
@@ -319,7 +319,7 @@ namespace NWQSim
      * @param pos2 position
      * @return std::bitset<int_bits_size>, the bitset with swithed positions
      */
-    std::bitset<int_bits_size> swapBits(std::bitset<int_bits_size> origBitset, int pos1, int pos2)
+    inline std::bitset<int_bits_size> swapBits(std::bitset<int_bits_size> origBitset, int pos1, int pos2)
     {
         std::bitset<int_bits_size> res(origBitset);
         res.set(pos1, origBitset[pos2]);
@@ -341,7 +341,7 @@ namespace NWQSim
      * @param B 4-by-4 array, std::complex<double>, an 1-qubit superoperator
      * @param res 16-by-16 array, std::complex<double>, an 2-qubit superoperator as the combined operator from A and B
      */
-    void SuOpskronProd1q(std::complex<double> A[4][4], std::complex<double> B[4][4], std::complex<double> res[16][16])
+    inline void SuOpskronProd1q(std::complex<double> A[4][4], std::complex<double> B[4][4], std::complex<double> res[16][16])
     {
         // Compute regular tensor product first
         std::complex<double> dum_res[16][16] = {};
@@ -382,7 +382,7 @@ namespace NWQSim
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addDepErr1Q(double lam,
+    inline void addDepErr1Q(double lam,
                      std::complex<double> ideal_gate[2][2],
                      std::complex<double> sp[4][4],
                      bool add_to_gate = true)
@@ -469,7 +469,7 @@ namespace NWQSim
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addDepErr2Q(double lam,
+    inline void addDepErr2Q(double lam,
                      std::complex<double> ideal_gate[4][4],
                      std::complex<double> sp[16][16],
                      bool add_to_gate = true)
@@ -557,7 +557,7 @@ namespace NWQSim
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addTRErr1Q(double gate_time, double T1, double T2,
+    inline void addTRErr1Q(double gate_time, double T1, double T2,
                     std::complex<double> ideal_gate[2][2],
                     std::complex<double> sp[4][4],
                     bool add_to_gate = true)
@@ -694,7 +694,7 @@ namespace NWQSim
 
     // The 2-qubit version of previous function.
     // Essentially the Kronecker product of two 1-qubit thermal relaxation noise superoperator.
-    void addTRErr2Q(double gate_time_1, double T1_1, double T2_1,
+    inline void addTRErr2Q(double gate_time_1, double T1_1, double T2_1,
                     double gate_time_2, double T1_2, double T2_2,
                     std::complex<double> ideal_gate[4][4],
                     std::complex<double> sp[16][16],
@@ -740,7 +740,7 @@ namespace NWQSim
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addAmpPhaseErr1Q(double amp_decay_prob, double phase_decay_prob,
+    inline void addAmpPhaseErr1Q(double amp_decay_prob, double phase_decay_prob,
                           std::complex<double> ideal_gate[2][2],
                           std::complex<double> sp[4][4],
                           bool add_to_gate = true)
@@ -804,7 +804,7 @@ namespace NWQSim
 
     // The 2-qubit version of previous function.
     // Essentially the Kronecker product of two 1-qubit amplitude and phase damping noise superoperator.
-    void addAmpPhaseErr2Q(double amp_decay_prob_1, double phase_decay_prob_1,
+    inline void addAmpPhaseErr2Q(double amp_decay_prob_1, double phase_decay_prob_1,
                           double amp_decay_prob_2, double phase_decay_prob_2,
                           std::complex<double> ideal_gate[4][4],
                           std::complex<double> sp[16][16],
@@ -849,7 +849,7 @@ namespace NWQSim
      * @param T1 T1, not used by default
      * @param T2 T2, not used by default
      */
-    void addMeaErr1Q(double p_1g0, double p_0g1, std::complex<double> sp[4][4],
+    inline void addMeaErr1Q(double p_1g0, double p_0g1, std::complex<double> sp[4][4],
                      double rd_len = 0.0, double T1 = INFINITY, double T2 = INFINITY)
     {
 

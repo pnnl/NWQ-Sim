@@ -81,6 +81,8 @@ DM-Sim supports the following basis quantum gates for IBMQ devices:
 | SX | SX(q) | sqrt(X) gate on qubit q, a basis gate for IBMQ |
 | RZ | RZ(theta, q) | Rotate around Z axis for qubit q |
 | CX | CX(ctrl, q) | CNOT or Controlled X gate on qubit q|
+| ECR | ECR(a, b) | Echoed cross-resonance gate in [Qiskit operand order](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.ECRGate), using the directed calibration for (a, b) |
+| DELAY | DELAY(duration, q) | Identity in ideal simulation, thermal relaxation during the delay with a device profile |
 
 
 #### Noisy Simulation for Rigetti devices

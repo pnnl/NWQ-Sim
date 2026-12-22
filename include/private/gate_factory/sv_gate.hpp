@@ -33,7 +33,10 @@ namespace NWQSim
 
             for (const auto &g : gates)
             {
-                auto it = gateMatrixFunctions.find(g.op_name);
+                // Noise settings affect only DM evolution. An ideal delay is an identity.
+                if (g.op_name == OP::MOD_NOISE)
+                    continue;
+                auto it = gateMatrixFunctions.find(g.op_name == OP::DELAY ? OP::ID : g.op_name);
 
                 SVGate sv_gate(g.op_name, g.qubit, g.ctrl, g.data);
 
@@ -45,10 +48,9 @@ namespace NWQSim
                 {
                     sv_gate.qubit = g.repetition;
                 }
-                else if (!(g.op_name == OP::M || g.op_name == OP::RESET || g.op_name == OP::EXPECT || g.op_name == OP::MOD_NOISE))
+                else if (!(g.op_name == OP::M || g.op_name == OP::RESET || g.op_name == OP::EXPECT))
                 {
-                    safe_print("%s\n", g.op_name);
-                    throw std::runtime_error("Invalid gate operation");
+                    throw std::invalid_argument("Unsupported statevector operation: " + std::string(OP_NAMES[g.op_name]));
                 }
 
                 sim_sv_gates.push_back(sv_gate);
@@ -64,14 +66,17 @@ namespace NWQSim
         GateFactory &operator=(const GateFactory &) = delete;
     };
 
-    // ECR in Circuit::ECR wire order, shared by ideal and calibrated gates.
-    inline constexpr ValType ecr_real[16] = {0, S2I, 0, 0,
-                                             S2I, 0, 0, 0,
+    // Qiskit's ECR(a,b) is (IX - XY)/sqrt(2) in |b a> order.
+    // C2 indexes |a b>, so conjugate by SWAP (exchange rows and columns 1,2).
+    // Keep the operand order for the directed calibration key.
+    // https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.ECRGate
+    inline constexpr ValType ecr_real[16] = {0, 0, S2I, 0,
                                              0, 0, 0, S2I,
-                                             0, 0, S2I, 0};
+                                             S2I, 0, 0, 0,
+                                             0, S2I, 0, 0};
     inline constexpr ValType ecr_imag[16] = {0, 0, 0, S2I,
-                                             0, 0, -S2I, 0,
-                                             0, S2I, 0, 0,
+                                             0, 0, S2I, 0,
+                                             0, -S2I, 0, 0,
                                              -S2I, 0, 0, 0};
 
     inline void registerGates()

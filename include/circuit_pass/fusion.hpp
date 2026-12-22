@@ -617,9 +617,10 @@ namespace NWQSim
         return fuse_circuit_gates(gates, n_qubits, SimType::SV);
     }
     inline
-    std::vector<DMGate> fuse_circuit_dm(std::shared_ptr<NWQSim::Circuit> circuit)
+    std::vector<DMGate> fuse_circuit_dm(std::shared_ptr<NWQSim::Circuit> circuit,
+                                        std::unique_ptr<NoiseModel> &active_noise)
     {
-        std::vector<DMGate> gates = getDMGates(circuit->get_gates(), circuit->num_qubits());
+        std::vector<DMGate> gates = getDMGates(*circuit->gates, circuit->num_qubits(), active_noise);
 
         if (!Config::ENABLE_FUSION)
         {
@@ -636,4 +637,9 @@ namespace NWQSim
         return fused_circuit;
     }
 
+    inline std::vector<DMGate> fuse_circuit_dm(std::shared_ptr<NWQSim::Circuit> circuit)
+    {
+        std::unique_ptr<NoiseModel> noise;
+        return fuse_circuit_dm(circuit, noise);
+    }
 } // end of NWQSim

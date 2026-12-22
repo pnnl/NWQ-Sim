@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <exception>
 #include <mpi.h>
+#include <vector>
 
 namespace NWQSim::state_io
 {
@@ -27,6 +28,51 @@ namespace NWQSim::state_io
             std::rethrow_exception(error);
         if (failed)
             throw std::runtime_error("State operation failed on another MPI rank");
+    }
+
+    inline void read_vector(MPI_Comm comm, const std::string &path, ValType *real, ValType *imag,
+                            IdxType plane_bytes, IdxType offset, IdxType local_bytes)
+    {
+        collective(comm, [&] { read_slice(path, real, imag, plane_bytes, offset, local_bytes); });
+        double norm = norm_squared(real, imag, local_bytes);
+        MPI_Allreduce(MPI_IN_PLACE, &norm, 1, MPI_DOUBLE, MPI_SUM, comm);
+        check_norm(path, norm);
+    }
+
+    // Qobj output is sequential in basis order. Stream bounded chunks to
+    // rank zero so no rank needs a second full vector or an MPI count > INT_MAX.
+    inline void print_vector(MPI_Comm comm, const ValType *real, const ValType *imag, IdxType local)
+    {
+        int rank, size;
+        MPI_Comm_rank(comm, &rank);
+        MPI_Comm_size(comm, &size);
+        const IdxType chunk = std::min<IdxType>(65536, local);
+        std::vector<ValType> buffer;
+        collective(comm, [&] {
+            if (rank == 0)
+                buffer.resize(2 * chunk);
+        });
+        if (rank == 0)
+        {
+            std::printf("\nstate_vector=[");
+            print_amplitudes(real, imag, local);
+            for (int source = 1; source < size; ++source)
+                for (IdxType pos = 0; pos < local; pos += chunk)
+                {
+                    const int count = static_cast<int>(std::min(chunk, local - pos));
+                    MPI_Recv(buffer.data(), count, MPI_DOUBLE, source, 0, comm, MPI_STATUS_IGNORE);
+                    MPI_Recv(buffer.data() + chunk, count, MPI_DOUBLE, source, 1, comm, MPI_STATUS_IGNORE);
+                    print_amplitudes(buffer.data(), buffer.data() + chunk, count);
+                }
+            std::printf("]\n");
+        }
+        else
+            for (IdxType pos = 0; pos < local; pos += chunk)
+            {
+                const int count = static_cast<int>(std::min(chunk, local - pos));
+                MPI_Send(real + pos, count, MPI_DOUBLE, 0, 0, comm);
+                MPI_Send(imag + pos, count, MPI_DOUBLE, 0, 1, comm);
+            }
     }
 
     inline void check_file(int status, const std::string &path)

@@ -111,10 +111,8 @@ namespace NWQSim
         {
             if (format != "sv")
                 throw std::invalid_argument("SV-Sim requires an initial state in sv format");
-            state_io::collective(comm_global, [&] {
-                state_io::read_slice(fpath, sv_real, sv_imag, sv_size,
-                                     i_proc * sv_size_per_cpu, sv_size_per_cpu);
-            });
+            state_io::read_vector(comm_global, fpath, sv_real, sv_imag, sv_size,
+                                  i_proc * sv_size_per_cpu, sv_size_per_cpu);
         }
 
         void dump_res_state(std::string outpath) override
@@ -243,34 +241,7 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            ValType *sv_diag_real = NULL;
-            ValType *sv_diag_imag = NULL;
-            if (i_proc == 0)
-                SAFE_ALOC_HOST(sv_diag_real, dim * sizeof(ValType));
-            if (i_proc == 0)
-                SAFE_ALOC_HOST(sv_diag_imag, dim * sizeof(ValType));
-
-            MPI_Barrier(MPI_COMM_WORLD);
-            MPI_Gather(sv_real, m_cpu, MPI_DOUBLE,
-                       sv_diag_real, m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-            MPI_Gather(sv_imag, m_cpu, MPI_DOUBLE,
-                       sv_diag_imag, m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-            MPI_Barrier(MPI_COMM_WORLD);
-
-            if (i_proc == 0)
-            {
-                IdxType num = ((IdxType)1 << n_qubits);
-                printf("----- SVSim ------\n");
-                for (IdxType i = 0; i < num; i++)
-                {
-                    printf("(%.3lf,%.3lfj) ", sv_diag_real[i], sv_diag_imag[i]);
-                    if ((i + 1) % 8 == 0)
-                        printf("\n");
-                }
-                printf("\n");
-                SAFE_FREE_HOST(sv_diag_real);
-                SAFE_FREE_HOST(sv_diag_imag);
-            }
+            state_io::print_vector(comm_global, sv_real, sv_imag, m_cpu);
         }
 
     protected:

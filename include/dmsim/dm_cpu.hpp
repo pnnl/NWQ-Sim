@@ -24,6 +24,8 @@ namespace NWQSim
 {
     class DM_CPU : public QuantumState
     {
+        std::unique_ptr<NoiseModel> active_noise;
+
 
     public:
         DM_CPU(IdxType _n_qubits) : QuantumState(SimType::DM)
@@ -66,6 +68,7 @@ namespace NWQSim
 
         void reset_state() override
         {
+            active_noise.reset();
             // Reset CPU input & output
             memset(dm_real, 0, dm_size);
             memset(dm_imag, 0, dm_size);
@@ -80,6 +83,7 @@ namespace NWQSim
         }
         void set_initial(std::string fpath, std::string format) override
         {
+            active_noise.reset();
             if (format == "dm")
             {
                 state_io::read(fpath, dm_real, dm_imag, dm_size);
@@ -92,7 +96,7 @@ namespace NWQSim
             // next measurement. rho[row,col] = psi[row] * conj(psi[col]).
             const IdxType n = IdxType{1} << n_qubits;
             std::unique_ptr<ValType[]> imag(new ValType[n]);
-            state_io::read(fpath, m_real, imag.get(), n * sizeof(ValType));
+            state_io::read_vector(fpath, m_real, imag.get(), n * sizeof(ValType));
             for (IdxType row = 0; row < n; ++row)
             {
                 const ValType a = m_real[row], b = imag[row];
@@ -113,9 +117,7 @@ namespace NWQSim
         {
             IdxType origional_gates = circuit->num_gates();
 
-            std::vector<DMGate> gates = fuse_circuit_dm(circuit);
-
-            // getDMGates(circuit->get_gates(), circuit->num_qubits());
+            std::vector<DMGate> gates = fuse_circuit_dm(circuit, active_noise);
 
             IdxType n_gates = gates.size();
 
@@ -149,13 +151,27 @@ namespace NWQSim
 
         IdxType measure(IdxType qubit) override
         {
-            M_GATE(qubit);
+            if (Config::ENABLE_NOISE)
+            {
+                auto circuit = std::make_shared<Circuit>(n_qubits);
+                circuit->M(qubit);
+                sim(circuit);
+            }
+            else
+                M_GATE(qubit);
             return results[0];
         }
 
         IdxType *measure_all(IdxType repetition) override
         {
-            MA_GATE(repetition);
+            if (Config::ENABLE_NOISE)
+            {
+                auto circuit = std::make_shared<Circuit>(n_qubits);
+                circuit->MA(repetition);
+                sim(circuit);
+            }
+            else
+                MA_GATE(repetition);
             return results;
         }
 
@@ -434,7 +450,7 @@ namespace NWQSim
                 gm_imag[i] = 0;
             }
 
-            if (random <= prob_of_one)
+            if (random < prob_of_one)
                 gm_real[15] = 1.0 / prob_of_one;
             else
                 gm_real[0] = 1.0 / (1.0 - prob_of_one);
@@ -442,7 +458,7 @@ namespace NWQSim
 
             C2_GATE(gm_real, gm_imag, qubit, qubit + n_qubits);
             BARR;
-            results[0] = (random <= prob_of_one ? 1 : 0);
+            results[0] = (random < prob_of_one ? 1 : 0);
         }
 
         void MA_GATE(const IdxType repetition)
