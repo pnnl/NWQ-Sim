@@ -14,6 +14,7 @@
 #include <random>
 #include <cstring>
 #include <algorithm>
+#include <climits>
 
 #include <mpi.h>
 
@@ -117,8 +118,10 @@ namespace NWQSim
             instream.open(fpath, std::ios::in | std::ios::binary);
             if (instream.is_open())
             {
-                instream.seekg(sv_size_per_cpu * i_proc);
+                const IdxType rank_offset = i_proc * sv_size_per_cpu;
+                instream.seekg(rank_offset);
                 instream.read((char *)sv_real, sv_size_per_cpu);
+                instream.seekg(sv_size + rank_offset);
                 instream.read((char *)sv_imag, sv_size_per_cpu);
                 instream.close();
             }
@@ -126,45 +129,55 @@ namespace NWQSim
 
         virtual void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            IdxType ticket = 1;
-            // synchronize the file writes with a basic point-point ticket lock
-            if (i_proc != 0)
+            // All ranks must either continue to the next collective or close and fail.
+            auto check = [&](int result, const char *operation, MPI_File *open_file = nullptr)
             {
-                MPI_Recv(&ticket, 1, MPI_INT64_T, i_proc - 1, i_proc, comm_global, MPI_STATUS_IGNORE);
-            }
-            if (outstream.is_open())
+                int failed = result != MPI_SUCCESS;
+                MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_LOR, comm_global);
+                if (!failed)
+                    return;
+
+                if (open_file)
+                    MPI_File_close(open_file);
+                char reason[MPI_MAX_ERROR_STRING] = "failure on another rank";
+                int length;
+                if (result != MPI_SUCCESS)
+                    MPI_Error_string(result, reason, &length);
+                throw std::runtime_error(std::string(operation) + " failed for " + outpath + ": " + reason);
+            };
+
+            MPI_File file;
+            check(MPI_File_open(comm_global, outpath.c_str(), MPI_MODE_CREATE | MPI_MODE_WRONLY,
+                                MPI_INFO_NULL, &file), "MPI_File_open");
+            check(MPI_File_set_size(file, 2 * sv_size), "MPI_File_set_size", &file);
+
+            // Match SV_CPU: all real values, then all imaginary values, each in rank order.
+            // The default file view uses byte offsets. MPI-3 limits each count to an int.
+            const MPI_Offset rank_offset = i_proc * sv_size_per_cpu;
+            auto write_part = [&](const ValType *values, MPI_Offset offset)
             {
-                // append to the end of the file
-                outstream.seekp(0, std::ios::end);
-                outstream.write((char *)sv_real, sizeof(ValType) * sv_size_per_cpu);
-                outstream.close();
-            }
-            if (i_proc != n_cpus - 1)
-            {
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-            }
-            // now for the imaginary part
-            ticket = 1;
-            // synchronize the file writes with a basic point-point ticket lock
-            if (i_proc != 0)
-            {
-                MPI_Recv(&ticket, 1, MPI_INT64_T, i_proc - 1, i_proc, comm_global, MPI_STATUS_IGNORE);
-            }
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                // append to the end of the file
-                outstream.seekp(0, std::ios::end);
-                outstream.write((char *)sv_imag, sv_size_per_cpu);
-                outstream.close();
-            }
-            if (i_proc != n_cpus - 1)
-            {
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-            }
-        };
+                const char *bytes = reinterpret_cast<const char *>(values);
+                for (IdxType pos = 0; pos < sv_size_per_cpu;)
+                {
+                    const int count = static_cast<int>(std::min<IdxType>(sv_size_per_cpu - pos, INT_MAX));
+                    MPI_Status status;
+                    int result = MPI_File_write_at_all(file, offset + pos, bytes + pos, count, MPI_BYTE, &status);
+                    if (result == MPI_SUCCESS)
+                    {
+                        int written;
+                        result = MPI_Get_count(&status, MPI_BYTE, &written);
+                        if (result == MPI_SUCCESS && written != count)
+                            result = MPI_ERR_IO;
+                    }
+                    check(result, "MPI_File_write_at_all", &file);
+                    pos += count;
+                }
+            };
+            write_part(sv_real, rank_offset);
+            write_part(sv_imag, sv_size + rank_offset);
+            check(MPI_File_close(&file), "MPI_File_close");
+        }
+
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();

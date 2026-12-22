@@ -332,6 +332,14 @@ command-line arguments:
 
 -  ``--dump_file <FILE_PATH>``: Specifies the path to dump the binary
    statevector or density matrix result.
+   QASM runs produce counts without a dump by default. With this option,
+   the simulator writes the state once after execution. For circuits with
+   mid-circuit measurements, the dump contains the state from the last shot.
+   For an n-qubit statevector, CPU, OpenMP and MPI write all ``2^n`` real
+   parts followed by all ``2^n`` imaginary parts in basis index order.
+   Each value is a native-endian 64-bit double. The file has no header
+   and occupies ``16 * 2^n`` bytes. All MPI ranks must access the same
+   output file.
 
 -  ``--hw_tensorcore``: Enables the use of Tensor Cores on Nvidia GPUs.
 

@@ -166,6 +166,7 @@ int main(int argc, char **argv)
 
     // Print metrics of the circuit, or execute the circuit by default
 
+    int exit_code = EXIT_SUCCESS;
     if (print_metrics) // Print metrics of the circuit
     {
         parser.print_metrics();
@@ -189,7 +190,15 @@ int main(int argc, char **argv)
             }
             if (dump_file != "")
             {
-                state->dump_res_state(dump_file);
+                try
+                {
+                    state->dump_res_state(dump_file);
+                }
+                catch (const std::runtime_error &error)
+                {
+                    std::cerr << error.what() << '\n';
+                    exit_code = EXIT_FAILURE;
+                }
             }
             delete counts;
         }
@@ -242,7 +251,7 @@ int main(int argc, char **argv)
         MPI_Finalize();
     }
 #endif
-    return 0;
+    return exit_code;
 }
 
 void print_result(bool is_qobj, map<string, IdxType> *counts, std::shared_ptr<NWQSim::QuantumState> state, IdxType total_shots, std::string prefix)
