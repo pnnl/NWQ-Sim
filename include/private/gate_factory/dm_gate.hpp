@@ -24,8 +24,8 @@
 
 namespace NWQSim
 {
-    DMGate generateDMGate(NoiseModel noise_model, OP gate_op, int q1, int q2, double theta);
-    void getMeasureSP(NoiseModel noise_model, std::complex<double> *gate_sp, int qubit_index, bool relaxation_noise = false);
+    DMGate generateDMGate(const NoiseModel &noise_model, OP gate_op, int q1, int q2, double theta);
+    void getMeasureSP(const NoiseModel &noise_model, std::complex<double> *gate_sp, int qubit_index, bool relaxation_noise = false);
 
     std::vector<DMGate> getDMGates(std::vector<Gate> gates, const IdxType n_qubits)
     {
@@ -135,7 +135,7 @@ namespace NWQSim
      * @param q1 the (first) qubit that the gate applied on. For 1-qubit gate, just fill this parameter and ignore the next parameter.
      * @param q2 the second qubit that a two-qubit gate applied on. It is only used for a two-qubit gate.
      */
-    DMGate generateDMGate(NoiseModel noise_model, OP gate_op, int q1, int q2, double theta)
+    DMGate generateDMGate(const NoiseModel &noise_model, OP gate_op, int q1, int q2, double theta)
     {
         std::string gate_name(OP_NAMES[gate_op]);
         std::transform(gate_name.begin(), gate_name.end(), gate_name.begin(), [](unsigned char c)
@@ -155,7 +155,13 @@ namespace NWQSim
             const int qubit_dim = 4;
             // const int sp_dim = qubit_dim*qubit_dim;
             std::complex<double> ideal_gate[qubit_dim][qubit_dim] = {};
-            set_CX(&ideal_gate[0][0]);
+            if (gate_op == OP::ECR)
+            {
+                for (int i = 0; i < 16; ++i)
+                    ideal_gate[i / 4][i % 4] = {ecr_real[i], ecr_imag[i]};
+            }
+            else
+                set_CX(&ideal_gate[0][0]);
 
             std::complex<double> gate_sp[16][16] = {};
 
@@ -300,7 +306,7 @@ namespace NWQSim
      * @param qubit_index the measured qubit
      * @param relaxation_noise if the relaxation noise should be added. Defult is false, since the parameter estimation usually already consider this part
      */
-    void getMeasureSP(NoiseModel noise_model,
+    void getMeasureSP(const NoiseModel &noise_model,
                       std::complex<double> *gate_sp,
                       int qubit_index,
                       bool relaxation_noise)

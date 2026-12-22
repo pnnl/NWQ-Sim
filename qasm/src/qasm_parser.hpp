@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -49,7 +50,6 @@ private:
 
     map<string, defined_gate> list_defined_gates;
     vector<qasm_gate> *list_gates = NULL;
-    vector<qasm_gate> *list_conditional_gates = NULL;
     vector<qasm_gate> list_buffered_measure;
 
     IdxType global_qubit_offset = 0;
@@ -98,7 +98,6 @@ void qasm_parser::parse_qasm()
     sr.add_replace("sin", "sin", token::e_func);
     sr.add_replace("cos", "cos", token::e_func);
     list_gates = new vector<qasm_gate>;
-    list_conditional_gates = new vector<qasm_gate>;
     while (!(*qasmStreamPtr).eof())
     {
         load_instruction();
@@ -445,7 +444,6 @@ void qasm_parser::parse_qobj()
         throw runtime_error("qobj is not well configured (failed read or failed load)!\n");
     json qobj = json::parse(*qobjStreamPtr);
     list_gates = new vector<qasm_gate>;
-    list_conditional_gates = new vector<qasm_gate>;
 
     //================ QREG ==================
     for (auto qr : qobj["header"]["qreg_sizes"])
@@ -822,7 +820,7 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
         // Mid-circuit measurements store their outcomes in the classical
         // registers, which change from shot to shot: convert every shot right
         // away (aggregating by final basis state first would lose them)
-        map<string, IdxType> *counts = new map<string, IdxType>;
+        auto counts = std::make_unique<map<string, IdxType>>();
         for (IdxType i = 0; i < repetition; i++)
         {
             IdxType *sub_result = sub_execute(state, initpath, init_format, 1);
@@ -830,30 +828,20 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
             if (key.size() > 0)
                 (*counts)[key] += 1;
         }
-        return counts;
+        return counts.release();
     }
 
-    IdxType *results;
+    map<IdxType, IdxType> result_dict;
     if (multi_shot)
     {
-        results = new IdxType[repetition];
         for (IdxType i = 0; i < repetition; i++)
-        {
-            IdxType *sub_result = sub_execute(state, initpath, init_format, 1);
-            results[i] = sub_result[0];
-        }
+            ++result_dict[sub_execute(state, initpath, init_format, 1)[0]];
     }
     else
     {
-        results = sub_execute(state, initpath, init_format, repetition);
-    }
-    map<IdxType, IdxType> result_dict;
-    for (IdxType i = 0; i < repetition; i++)
-    {
-        if (result_dict.find(results[i]) != result_dict.end())
-            result_dict[results[i]] += 1;
-        else
-            result_dict.insert({results[i], 1});
+        const IdxType *results = sub_execute(state, initpath, init_format, repetition);
+        for (IdxType i = 0; i < repetition; i++)
+            ++result_dict[results[i]];
     }
     if (measure_all)
         return to_binary_dictionary(global_qubit_offset, result_dict);

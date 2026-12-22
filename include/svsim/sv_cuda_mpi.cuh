@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/gpu_state.cuh"
+#include "../private/mpi_state_io.hpp"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -49,32 +51,30 @@ namespace NWQSim
             half_dim = (IdxType)1 << (n_qubits - 1);
             sv_size = dim * (IdxType)sizeof(ValType);
 
-            // set GPUs and communication
-
+            // Check the layout before initializing NVSHMEM. There is one PE per MPI rank.
             comm_global = MPI_COMM_WORLD;
-            // Each MPI rank is launched with one visible GPU.
-            cudaSafeCall(cudaSetDevice(0));
-            nvshmemx_init_attr_t attr{};
-            attr.mpi_comm = &comm_global;
-            NVSHMEM_CHECK(nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr));
-            n_gpus = nvshmem_n_pes();
-            i_proc = nvshmem_my_pe();
-
+            int ranks;
+            MPI_Comm_size(comm_global, &ranks);
+            n_gpus = ranks;
             gpu_scale = floor(log((double)n_gpus + 0.5) / log(2.0));
             lg2_m_gpu = n_qubits - gpu_scale;
-            m_gpu = ((IdxType)1 << (lg2_m_gpu));
-
-            sv_size_per_gpu = sv_size / n_gpus;
-            sv_offset = i_proc * dim / n_gpus;
-            dim_per_gpu = dim / n_gpus;
-
-            // CPU side initialization
             if (!is_power_of_2(n_gpus))
                 throw std::logic_error("Error: Number of GPUs should be power of 2.");
             if (dim % n_gpus != 0)
                 throw std::logic_error("Error: Number of GPUs is too large or too small.");
             if (lg2_m_gpu < 5)
                 throw std::logic_error("Error: Each GPU should have at least 5 qubits for multi-node version. Please increase qubits or reduce GPUs");
+
+            cudaSafeCall(cudaSetDevice(0));
+            nvshmemx_init_attr_t attr{};
+            attr.mpi_comm = &comm_global;
+            NVSHMEM_CHECK(nvshmemx_init_attr(NVSHMEMX_INIT_WITH_MPI_COMM, &attr));
+            i_proc = nvshmem_my_pe();
+            m_gpu = dim / n_gpus;
+            sv_size_per_gpu = sv_size / n_gpus;
+            sv_offset = i_proc * m_gpu;
+            dim_per_gpu = m_gpu;
+
             // CPU side initialization
             SAFE_ALOC_HOST_CUDA(sv_real_cpu, sv_size_per_gpu);
             SAFE_ALOC_HOST_CUDA(sv_imag_cpu, sv_size_per_gpu);
@@ -144,93 +144,36 @@ namespace NWQSim
         {
             rng.seed(seed);
         }
-        /**
-         * @brief Read an initial quantum state (TODO: Check for state purity/validity)
-         * @note
-         * @param fpath: Path to the input binary file
-         * @param format: Format of the input (either "sv" or "dm")
-         */
-        virtual void set_initial(std::string fpath, std::string format) override
+        void save_state() override
         {
-            std::ifstream instream;
-            if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                instream.seekg(sv_size_per_gpu * i_proc);
-                instream.read((char *)sv_real_cpu, sv_size_per_gpu);
-                instream.seekg(dim * sizeof(ValType) + sv_size_per_gpu * i_proc);
-                instream.read((char *)sv_imag_cpu, sv_size_per_gpu);
-                cudaSafeCall(cudaMemcpy(sv_real, sv_real_cpu,
-                                        sv_size_per_gpu, cudaMemcpyHostToDevice));
-                cudaSafeCall(cudaMemcpy(sv_imag, sv_imag_cpu,
-                                        sv_size_per_gpu, cudaMemcpyHostToDevice));
-                instream.close();
-            }
-            std::cout << i_proc << std::endl;
+            gpu_state::download(sv_real_cpu, sv_real, sv_size_per_gpu);
+            gpu_state::download(sv_imag_cpu, sv_imag, sv_size_per_gpu);
         }
 
-        /**
-         * @brief Dump the current quantum state to a binary output file
-         * @note
-         * @param outpath: Output path
-         */
-        virtual void dump_res_state(std::string outpath) override
+        void load_state() override
         {
-            std::ofstream outstream;
+            gpu_state::upload(sv_real, sv_real_cpu, sv_size_per_gpu);
+            gpu_state::upload(sv_imag, sv_imag_cpu, sv_size_per_gpu);
+        }
 
-            IdxType ticket = 1;
-            // synchronize the file writes with a basic point-point ticket lock
-            if (i_proc != 0)
-            {
-                MPI_Recv(&ticket, 1, MPI_INT64_T, i_proc - 1, i_proc, comm_global, MPI_STATUS_IGNORE);
-                outstream.open(outpath, std::ios::app | std::ios::binary);
-            }
-            else
-            {
-                outstream.open(outpath, std::ios::trunc | std::ios::binary); // remove existing file
-            }
-            if (!outstream.is_open())
-            {
+        void set_initial(std::string fpath, std::string format) override
+        {
+            if (format != "sv")
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::collective(comm_global, [&] {
+                state_io::read_slice(fpath, sv_real_cpu, sv_imag_cpu, sv_size,
+                                     i_proc * sv_size_per_gpu, sv_size_per_gpu);
+                load_state();
+            });
+        }
 
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-                if (i_proc == 0)
-                    std::cout << "Could not open file " << outpath << std::endl;
-                return;
-            }
-            cudaSafeCall(cudaMemcpy(sv_real_cpu, sv_real, sv_size_per_gpu, cudaMemcpyDeviceToHost));
-            // append to the end of the file
-            outstream.write((char *)sv_real_cpu, sv_size_per_gpu);
-            // outstream.write((char*)dm_imag_cpu, sizeof(ValType) * dm_size_per_gpu);
-            // now write the imaginary part
-            outstream.flush();
-            outstream.close(); // close to flush the stream
-            if (i_proc != n_gpus - 1)
-            {
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-            }
-            // synchronize the file writes with a basic point-point ticket lock
-            if (i_proc != 0)
-            {
-                MPI_Recv(&ticket, 1, MPI_INT64_T, i_proc - 1, i_proc, comm_global, MPI_STATUS_IGNORE);
-            }
+        void dump_res_state(std::string outpath) override
+        {
+            state_io::collective(comm_global, [&] { save_state(); });
+            state_io::write_distributed(comm_global, outpath, sv_real_cpu, sv_imag_cpu,
+                                        sv_size, sv_size_per_gpu, i_proc);
+        }
 
-            // reopen the file with the changes from the other threads
-            outstream.open(outpath, std::ios::app | std::ios::binary);
-            cudaSafeCall(cudaMemcpy(sv_imag_cpu, sv_imag, sv_size_per_gpu, cudaMemcpyDeviceToHost));
-            // outstream.write((char*)dm_real_cpu, sizeof(ValType) * dm_size_per_gpu);
-            outstream.write((char *)sv_imag_cpu, sv_size_per_gpu);
-
-            outstream.flush();
-            outstream.close();
-            if (i_proc != n_gpus - 1)
-            {
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-            }
-        };
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
@@ -392,20 +335,6 @@ namespace NWQSim
             return final_result;
         }
 
-        void save_state() override
-        {
-            // Save current state to CPU memory
-            cudaSafeCall(cudaMemcpy(sv_real_cpu, sv_real, sv_size_per_gpu, cudaMemcpyDeviceToHost));
-            cudaSafeCall(cudaMemcpy(sv_imag_cpu, sv_imag, sv_size_per_gpu, cudaMemcpyDeviceToHost));
-        }
-
-        void load_state() override
-        {
-            // Load state from CPU memory
-            cudaSafeCall(cudaMemcpy(sv_real, sv_real_cpu, sv_size_per_gpu, cudaMemcpyHostToDevice));
-            cudaSafeCall(cudaMemcpy(sv_imag, sv_imag_cpu, sv_size_per_gpu, cudaMemcpyHostToDevice));
-        }
-
         IdxType measure(IdxType qubit) override
         {
             std::shared_ptr<NWQSim::Circuit> circuit = std::make_shared<Circuit>(n_qubits);
@@ -436,9 +365,9 @@ namespace NWQSim
 
             MPI_Barrier(MPI_COMM_WORLD);
             MPI_Gather(sv_real_cpu, m_gpu, MPI_DOUBLE,
-                       &sv_diag_real[i_proc * m_gpu], m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                       sv_diag_real, m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
             MPI_Gather(sv_imag_cpu, m_gpu, MPI_DOUBLE,
-                       &sv_diag_imag[i_proc * m_gpu], m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                       sv_diag_imag, m_gpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
             MPI_Barrier(MPI_COMM_WORLD);
 
             if (i_proc == 0)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/state_io.hpp"
 
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
@@ -73,33 +74,17 @@ namespace NWQSim
             rng.seed(seed);
         }
 
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
             if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                instream.read((char *)sv_real, sizeof(ValType) * dim);
-                instream.read((char *)sv_imag, sizeof(ValType) * dim);
-            }
-            instream.close();
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::read(fpath, sv_real, sv_imag, sv_size);
         }
 
-        virtual void dump_res_state(std::string outpath) override
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                outstream.write((char *)sv_real, sizeof(ValType) * dim);
-                outstream.write((char *)sv_imag, sizeof(ValType) * dim);
-                outstream.close();
-            }
-        };
+            state_io::write(outpath, sv_real, sv_imag, sv_size);
+        }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {

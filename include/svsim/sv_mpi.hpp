@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/mpi_state_io.hpp"
 
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
@@ -14,7 +15,6 @@
 #include <random>
 #include <cstring>
 #include <algorithm>
-#include <climits>
 
 #include <mpi.h>
 
@@ -43,17 +43,15 @@ namespace NWQSim
 
             cpu_scale = floor(log((double)n_cpus + 0.5) / log(2.0));
             lg2_m_cpu = n_qubits - cpu_scale;
-            m_cpu = ((IdxType)1 << (lg2_m_cpu));
-
-            sv_size_per_cpu = sv_size / n_cpus;
-
-            // CPU side initialization
             if (!is_power_of_2(n_cpus))
                 throw std::logic_error("Error: Number of CPU nodes should be power of 2.");
             if (dim % n_cpus != 0)
                 throw std::logic_error("Error: Number of CPU nodes is too large or too small.");
             if (lg2_m_cpu < 2)
                 throw std::logic_error("Error: Each CPU should have at least 2 qubits for multi-node version. Please increase qubits or reduce CPUs");
+
+            m_cpu = dim / n_cpus;
+            sv_size_per_cpu = sv_size / n_cpus;
 
             // CPU side initialization
             SAFE_ALOC_HOST(sv_real, sv_size_per_cpu);
@@ -89,6 +87,7 @@ namespace NWQSim
 
             SAFE_FREE_HOST(results);
             SAFE_FREE_HOST(results_local);
+            SAFE_FREE_HOST(randoms);
         }
 
         void reset_state() override
@@ -108,74 +107,20 @@ namespace NWQSim
             rng.seed(seed);
         }
 
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
             if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                const IdxType rank_offset = i_proc * sv_size_per_cpu;
-                instream.seekg(rank_offset);
-                instream.read((char *)sv_real, sv_size_per_cpu);
-                instream.seekg(sv_size + rank_offset);
-                instream.read((char *)sv_imag, sv_size_per_cpu);
-                instream.close();
-            }
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::collective(comm_global, [&] {
+                state_io::read_slice(fpath, sv_real, sv_imag, sv_size,
+                                     i_proc * sv_size_per_cpu, sv_size_per_cpu);
+            });
         }
 
-        virtual void dump_res_state(std::string outpath) override
+        void dump_res_state(std::string outpath) override
         {
-            // All ranks must either continue to the next collective or close and fail.
-            auto check = [&](int result, const char *operation, MPI_File *open_file = nullptr)
-            {
-                int failed = result != MPI_SUCCESS;
-                MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_LOR, comm_global);
-                if (!failed)
-                    return;
-
-                if (open_file)
-                    MPI_File_close(open_file);
-                char reason[MPI_MAX_ERROR_STRING] = "failure on another rank";
-                int length;
-                if (result != MPI_SUCCESS)
-                    MPI_Error_string(result, reason, &length);
-                throw std::runtime_error(std::string(operation) + " failed for " + outpath + ": " + reason);
-            };
-
-            MPI_File file;
-            check(MPI_File_open(comm_global, outpath.c_str(), MPI_MODE_CREATE | MPI_MODE_WRONLY,
-                                MPI_INFO_NULL, &file), "MPI_File_open");
-            check(MPI_File_set_size(file, 2 * sv_size), "MPI_File_set_size", &file);
-
-            // Match SV_CPU: all real values, then all imaginary values, each in rank order.
-            // The default file view uses byte offsets. MPI-3 limits each count to an int.
-            const MPI_Offset rank_offset = i_proc * sv_size_per_cpu;
-            auto write_part = [&](const ValType *values, MPI_Offset offset)
-            {
-                const char *bytes = reinterpret_cast<const char *>(values);
-                for (IdxType pos = 0; pos < sv_size_per_cpu;)
-                {
-                    const int count = static_cast<int>(std::min<IdxType>(sv_size_per_cpu - pos, INT_MAX));
-                    MPI_Status status;
-                    int result = MPI_File_write_at_all(file, offset + pos, bytes + pos, count, MPI_BYTE, &status);
-                    if (result == MPI_SUCCESS)
-                    {
-                        int written;
-                        result = MPI_Get_count(&status, MPI_BYTE, &written);
-                        if (result == MPI_SUCCESS && written != count)
-                            result = MPI_ERR_IO;
-                    }
-                    check(result, "MPI_File_write_at_all", &file);
-                    pos += count;
-                }
-            };
-            write_part(sv_real, rank_offset);
-            write_part(sv_imag, sv_size + rank_offset);
-            check(MPI_File_close(&file), "MPI_File_close");
+            state_io::write_distributed(comm_global, outpath, sv_real, sv_imag,
+                                        sv_size, sv_size_per_cpu, i_proc);
         }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
@@ -307,9 +252,9 @@ namespace NWQSim
 
             MPI_Barrier(MPI_COMM_WORLD);
             MPI_Gather(sv_real, m_cpu, MPI_DOUBLE,
-                       &sv_diag_real[i_proc * m_cpu], m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                       sv_diag_real, m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
             MPI_Gather(sv_imag, m_cpu, MPI_DOUBLE,
-                       &sv_diag_imag[i_proc * m_cpu], m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+                       sv_diag_imag, m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
             MPI_Barrier(MPI_COMM_WORLD);
 
             if (i_proc == 0)

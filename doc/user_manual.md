@@ -241,17 +241,18 @@ Run the executable program with the desired command-line arguments to adjust pro
 
 - `-f, --fidelity`: Calculates the fidelity resulting from quantum noise channels. **Notes**:
   - The statevector simulator provides the ideal reference. Supply `--device` to compare it with the calibrated density-matrix simulation. Without calibration, both simulators evolve the ideal circuit, so a unitary circuit starting from the same pure state should give fidelity one up to numerical roundoff.
-  - If running with `-backend NVGPU_MPI`, the Statevector simulator will only run on the root node, while the Density Matrix simulator will run on all nodes.
+  - With `--backend NVGPU_MPI`, only rank 0 runs the reference. All ranks run the density-matrix simulation. Each GPU needs space for at least one complete row in its local partition, so use at most `2^n` GPUs for n qubits.
+  - With `--init_file`, both simulations start from the same pure state. Use `--init_format sv`. With `--dump_file`, the output is the density matrix.
 
 - `--metrics`: Prints the metrics of the executed circuit.
 
-- `--init_file <FILE_PATH>`: Specifies the path to the initial state file.
+- `--init_file <FILE_PATH>` loads a binary state in the format described below. The file length must match the circuit and input format exactly.
 
-- `--init_format <FILE_PATH>`: Specifies the format of the initial state - Statevector or Density Matrix.
+- `--init_format <sv|dm>` defaults to the requested `--sim` value (`sv` by default), even when `--device` enables density-matrix simulation. The statevector simulator accepts `sv`. The density-matrix simulator accepts `dm` or constructs a pure-state density matrix from `sv`.
 
-- `--dump_file <FILE_PATH>`: Specifies the path to dump the binary statevector or density matrix result.
-  QASM runs produce counts without a dump by default. With this option, the simulator writes the state once after execution. For circuits with mid-circuit measurements, the dump contains the state from the last shot.
-  For an n-qubit statevector, CPU, OpenMP and MPI write all `2^n` real parts followed by all `2^n` imaginary parts in basis index order. Each value is a native-endian 64-bit double. The file has no header and occupies `16 * 2^n` bytes. All MPI ranks must access the same output file.
+- `--dump_file <FILE_PATH>` writes the state once after execution. QASM runs return counts without a state dump by default. For circuits with mid-circuit measurements, the dump contains the state from the last shot.
+
+  Input and output use native-endian 64-bit doubles with no header. All real parts come first, followed by all imaginary parts in the same order. An n-qubit statevector uses basis index order and occupies `16 * 2^n` bytes. A density matrix uses row-major order and occupies `16 * 4^n` bytes. All MPI ranks must access the same file.
 
 - `--hw_tensorcore`: Enables the use of Tensor Cores on Nvidia GPUs.
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/state_io.hpp"
 
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
@@ -77,59 +78,36 @@ namespace NWQSim
         {
             rng.seed(seed);
         }
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
-            instream.open(fpath, std::ios::in | std::ios::binary);
             if (format == "dm")
             {
-                if (instream.is_open())
-                {
-                    instream.read((char *)dm_real, dm_size * sizeof(ValType));
-                    instream.read((char *)dm_imag, dm_size * sizeof(ValType));
-                    instream.close();
-                }
+                state_io::read(fpath, dm_real, dm_imag, dm_size);
+                return;
             }
-            else
+            if (format != "sv")
+                throw std::invalid_argument("DM-Sim requires an initial state in sv or dm format");
+
+            // m_real holds a full diagonal. Reuse it for Re(psi) until the
+            // next measurement. rho[row,col] = psi[row] * conj(psi[col]).
+            const IdxType n = IdxType{1} << n_qubits;
+            std::unique_ptr<ValType[]> imag(new ValType[n]);
+            state_io::read(fpath, m_real, imag.get(), n * sizeof(ValType));
+            for (IdxType row = 0; row < n; ++row)
             {
-                // input is a statevector, take the outer product
-                IdxType sv_size = 1 << n_qubits;
-                ValType *imag_buffer = new ValType[sv_size];
-                instream.read((char *)m_real, sv_size * sizeof(ValType));
-                instream.read((char *)imag_buffer, sv_size * sizeof(ValType));
-                instream.close();
-                for (IdxType ind = 0; ind < sv_size; ind++)
+                const ValType a = m_real[row], b = imag[row];
+                for (IdxType col = 0; col < n; ++col)
                 {
-                    ValType a = m_real[ind];
-                    ValType b = imag_buffer[ind];
-                    for (IdxType j = 0; j < sv_size; j++)
-                    {
-                        ValType c = m_real[j];
-                        ValType d = -imag_buffer[j];
-                        dm_real[ind * sv_size + j] = a * c - d * b;
-                        dm_imag[ind * sv_size + j] = d * a + c * b;
-                    }
+                    dm_real[row * n + col] = a * m_real[col] + b * imag[col];
+                    dm_imag[row * n + col] = b * m_real[col] - a * imag[col];
                 }
-                std::memset(m_real, 0, sv_size);
             }
         }
-        virtual void dump_res_state(std::string outpath) override
+
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                std::cout << "Writing density matrix to " << outpath << std::endl;
-                outstream.write((char *)dm_real, sizeof(ValType) * dim);
-                outstream.write((char *)dm_imag, sizeof(ValType) * dim);
-                outstream.close();
-            }
-            else
-            {
-                std::cout << "Could not open " + outpath << std::endl;
-                throw std::runtime_error("Could not open " + outpath + "\n");
-            }
-        };
+            state_io::write(outpath, dm_real, dm_imag, dm_size);
+        }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
@@ -221,7 +199,6 @@ namespace NWQSim
         {
             ValType result_real = 0;
             ValType result_imag = 0;
-            const IdxType block_size = 32;
             IdxType vector_dim = (IdxType)1 << n_qubits;
             double *sv_real = other->get_real();
             double *sv_imag = other->get_imag();

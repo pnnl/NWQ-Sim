@@ -24,7 +24,7 @@ ValType pass_threshold = 0.98;
 ValType run_brnchmark(std::string backend, IdxType index, IdxType total_shots, std::string simulation_method, bool is_basis);
 void print_result(bool is_qobj, map<string, IdxType> *counts, std::shared_ptr<NWQSim::QuantumState> state, IdxType total_shots, std::string prefix = "");
 
-int main(int argc, char **argv)
+static int run_qasm(int argc, char **argv)
 {
     // Create a Config object to parse command-line arguments
     ConfigParser config_parser;
@@ -55,6 +55,9 @@ int main(int argc, char **argv)
     // Handle init_format, fallback to simulation_method if empty
     std::string init_format = config_parser.get_value("init_format").empty() ? simulation_method : config_parser.get_value("init_format");
 
+    std::transform(init_format.begin(), init_format.end(), init_format.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+
     // Enable specific features based on command-line options
     Config::ENABLE_TENSOR_CORE = config_parser.is_flag_set("hw_tensorcore");
     Config::ENABLE_MATRIX_CORE = config_parser.is_flag_set("hw_matrixcore");
@@ -66,7 +69,6 @@ int main(int argc, char **argv)
     // Handle noise model related configurations
     Config::device_noise_file = config_parser.get_value("device");
     Config::ENABLE_NOISE = !Config::device_noise_file.empty();
-    simulation_method = Config::ENABLE_NOISE ? "DM" : simulation_method;
     Config::device_layout_file = config_parser.get_value("layout");
     Config::device_layout_str = config_parser.get_value("layout_str");
 
@@ -83,15 +85,16 @@ int main(int argc, char **argv)
 
     if (!print_metrics)
     {
-        try
-        {
-            BackendManager::checked_method(backend, report_fidelity ? "dm" : simulation_method);
-        }
-        catch (const std::invalid_argument &error)
-        {
-            std::cerr << error.what() << '\n';
-            return EXIT_FAILURE;
-        }
+        // An unknown method must not silently allocate a density matrix.
+        std::transform(simulation_method.begin(), simulation_method.end(), simulation_method.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (simulation_method != "sv" && simulation_method != "dm")
+            throw std::invalid_argument("Invalid --sim value. Choose sv or dm.");
+        if (Config::ENABLE_NOISE)
+            simulation_method = "dm";
+        BackendManager::checked_method(backend, report_fidelity ? "dm" : simulation_method);
+        if (!init_file.empty() && report_fidelity && init_format != "sv")
+            throw std::invalid_argument("--fidelity needs a pure reference. Use --init_format sv with a statevector file.");
     }
 
 // If MPI or NVSHMEM backend, initialize MPI
@@ -164,115 +167,95 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    // Print metrics of the circuit, or execute the circuit by default
-
-    int exit_code = EXIT_SUCCESS;
-    if (print_metrics) // Print metrics of the circuit
+    if (print_metrics)
     {
         parser.print_metrics();
+        return EXIT_SUCCESS;
     }
-    else // Execute the circuit by default
+
+    auto execute = [&](const std::string &target, const std::string &method, const std::string &prefix)
     {
-        if (!report_fidelity)
+        auto state = BackendManager::create_state(target, parser.num_qubits(), method);
+        if (!state)
+            throw std::runtime_error("Failed to create backend " + target);
+        state->print_config(method);
+        std::unique_ptr<map<string, IdxType>> counts(parser.execute(state, init_file, init_format, total_shots));
+        print_result(is_qobj, counts.get(), state, total_shots, prefix);
+        return state;
+    };
+
+    std::shared_ptr<QuantumState> reference;
+    if (report_fidelity)
+    {
+        safe_print("Starting Statevector Simulation...");
+#ifdef CUDA_MPI_ENABLED
+        if (backend == "NVGPU_MPI")
         {
-            // Create the backend
-            std::shared_ptr<NWQSim::QuantumState> state = BackendManager::create_state(backend, parser.num_qubits(), simulation_method);
-            if (!state)
-            {
-                std::cerr << "Failed to create backend\n";
-                return 1;
-            }
-            state->print_config(simulation_method);
-            map<string, IdxType> *counts = parser.execute(state, init_file, init_format, total_shots);
-            if (state->i_proc == 0)
-            {
-                print_result(is_qobj, counts, state, total_shots);
-            }
-            if (dump_file != "")
-            {
-                try
-                {
-                    state->dump_res_state(dump_file);
-                }
-                catch (const std::runtime_error &error)
-                {
-                    std::cerr << error.what() << '\n';
-                    exit_code = EXIT_FAILURE;
-                }
-            }
-            delete counts;
+            // SV_CUDA is single-device, so its i_proc is always zero. Only the
+            // actual root prepares the reference broadcast by DM_CUDA_MPI.
+            int rank;
+            MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+            state_io::collective(MPI_COMM_WORLD, [&] {
+                if (rank == 0)
+                    reference = execute("NVGPU", "sv", "sv_");
+            });
         }
         else
-        {
-            safe_print("Starting Statevector Simulation...");
-            std::string sv_backend = (backend == "NVGPU_MPI" ? "NVGPU" : backend);
-            std::shared_ptr<NWQSim::QuantumState> sv_state = BackendManager::create_state(sv_backend, parser.num_qubits(), "sv");
-            if (!sv_state)
-            {
-                std::cerr << "Failed to create backend\n";
-                return 1;
-            }
-            if (sv_state->i_proc == 0)
-            {
-                sv_state->print_config(simulation_method);
-                map<string, IdxType> *counts_sv = parser.execute(sv_state, init_file, init_format, total_shots);
-
-                print_result(is_qobj, counts_sv, sv_state, total_shots, "sv_");
-                delete counts_sv;
-            }
-
-            safe_print("Starting Density Matrix Simulation...");
-            std::shared_ptr<NWQSim::QuantumState> dm_state = BackendManager::create_state(backend, parser.num_qubits(), "dm");
-            if (!dm_state)
-            {
-                std::cerr << "Failed to create backend\n";
-                return 1;
-            }
-            dm_state->print_config(simulation_method);
-            map<string, IdxType> *counts_dm = parser.execute(dm_state, init_file, init_format, total_shots);
-            if (dm_state->i_proc == 0)
-            {
-                print_result(is_qobj, counts_dm, dm_state, total_shots, "dm_");
-            }
-            if (dump_file != "")
-            {
-                dm_state->dump_res_state(dump_file);
-            }
-            ValType fidelity = dm_state->fidelity(sv_state);
-            safe_print("State Fidelity: %e\n", fidelity);
-            delete counts_dm;
-        }
-    }
-
-// Finalize MPI if necessary
-#ifdef MPI_ENABLED
-    if (backend == "MPI" || backend == "NVGPU_MPI")
-    {
-        MPI_Finalize();
-    }
 #endif
-    return exit_code;
+            reference = execute(backend, "sv", "sv_");
+        safe_print("Starting Density Matrix Simulation...");
+    }
+
+    auto state = execute(backend, report_fidelity ? "dm" : simulation_method, report_fidelity ? "dm_" : "");
+    if (!dump_file.empty())
+        state->dump_res_state(dump_file);
+    if (report_fidelity)
+        safe_print("State Fidelity: %e\n", state->fidelity(reference));
+    return EXIT_SUCCESS;
+}
+
+int main(int argc, char **argv)
+{
+    int result;
+    try
+    {
+        result = run_qasm(argc, argv);
+    }
+    catch (const std::exception &error)
+    {
+        std::cerr << error.what() << '\n';
+        result = EXIT_FAILURE;
+    }
+#ifdef MPI_ENABLED
+    int initialized;
+    MPI_Initialized(&initialized);
+    if (initialized)
+        MPI_Finalize();
+#endif
+    return result;
 }
 
 void print_result(bool is_qobj, map<string, IdxType> *counts, std::shared_ptr<NWQSim::QuantumState> state, IdxType total_shots, std::string prefix)
 {
-    if (is_qobj)
+    if (!is_qobj)
+    {
+        if (state->i_proc == 0)
+            print_counts(counts, total_shots);
+        return;
+    }
+
+    if (state->i_proc == 0)
     {
         json result_count_json;
-        for (const auto &r : (*counts))
-        {
-            result_count_json[(r.first)] = r.second;
-        }
+        for (const auto &r : *counts)
+            result_count_json[r.first] = r.second;
         cout << prefix << "nwq_sim_counts=" << result_count_json.dump() << endl;
-
-        cout << "----------" << endl;
-        state->print_res_state();
         cout << "----------" << endl;
     }
-    else
-    {
-        print_counts(counts, total_shots);
-    }
+    // Distributed backends gather the state here. All ranks must participate.
+    state->print_res_state();
+    if (state->i_proc == 0)
+        cout << "----------" << endl;
 }
 
 ValType run_brnchmark(std::string backend, IdxType index, IdxType total_shots, std::string simulation_method, bool is_basis)
@@ -304,7 +287,7 @@ ValType run_brnchmark(std::string backend, IdxType index, IdxType total_shots, s
         return 1;
     }
     state->print_config(simulation_method);
-    map<string, IdxType> *svsim_counts = parser.execute(state, "", "", total_shots);
+    std::unique_ptr<map<string, IdxType>> svsim_counts(parser.execute(state, "", "", total_shots));
     map<string, ValType> ref_probs;
     map<string, ValType> svsim_probs;
     string line;

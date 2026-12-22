@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/gpu_state.cuh"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -115,35 +116,31 @@ namespace NWQSim
         {
             rng.seed(seed);
         }
-        virtual void set_initial(std::string fpath, std::string format) override
+        void save_state() override
         {
-            std::ifstream instream;
-            if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                instream.read((char *)sv_real_cpu, sizeof(ValType) * dim);
-                instream.read((char *)sv_imag_cpu, sizeof(ValType) * dim);
-                load_state();
-                instream.close();
-            }
+            gpu_state::download(sv_real_cpu, sv_real, sv_size);
+            gpu_state::download(sv_imag_cpu, sv_imag, sv_size);
         }
 
-        virtual void dump_res_state(std::string outpath) override
+        void load_state() override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                save_state();
-                outstream.write((char *)sv_real_cpu, sizeof(ValType) * dim);
-                outstream.write((char *)sv_imag_cpu, sizeof(ValType) * dim);
-                outstream.close();
-            }
-        };
+            gpu_state::upload(sv_real, sv_real_cpu, sv_size);
+            gpu_state::upload(sv_imag, sv_imag_cpu, sv_size);
+        }
+
+        void set_initial(std::string fpath, std::string format) override
+        {
+            if (format != "sv")
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::read(fpath, sv_real_cpu, sv_imag_cpu, sv_size);
+            load_state();
+        }
+
+        void dump_res_state(std::string outpath) override
+        {
+            save_state();
+            state_io::write(outpath, sv_real_cpu, sv_imag_cpu, sv_size);
+        }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
@@ -195,7 +192,8 @@ namespace NWQSim
             sim_time = sim_timer.measure();
 
             // Copy the results back to CPU
-            hipSafeCall(hipMemcpy(results, results_gpu, n_measures * sizeof(IdxType), hipMemcpyDeviceToHost));
+            if (n_measures > 0)
+                hipSafeCall(hipMemcpy(results, results_gpu, n_measures * sizeof(IdxType), hipMemcpyDeviceToHost));
             hipCheckError();
 
             if (Config::PRINT_SIM_TRACE)
@@ -370,6 +368,9 @@ namespace NWQSim
                 else if (g.op_name == OP::MA)
                     n_slots += g.repetition;
             }
+
+            if (n_slots == 0)
+                return 0;
 
             // Prepare randoms and results memory
             SAFE_FREE_HOST_HIP(results);

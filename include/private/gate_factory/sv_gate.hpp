@@ -64,6 +64,16 @@ namespace NWQSim
         GateFactory &operator=(const GateFactory &) = delete;
     };
 
+    // ECR in Circuit::ECR wire order, shared by ideal and calibrated gates.
+    inline constexpr ValType ecr_real[16] = {0, S2I, 0, 0,
+                                             S2I, 0, 0, 0,
+                                             0, 0, 0, S2I,
+                                             0, 0, S2I, 0};
+    inline constexpr ValType ecr_imag[16] = {0, 0, 0, S2I,
+                                             0, 0, -S2I, 0,
+                                             0, S2I, 0, 0,
+                                             -S2I, 0, 0, 0};
+
     inline void registerGates()
     {
 
@@ -258,16 +268,8 @@ namespace NWQSim
             OP::ECR,
             [](const Gate &g, ValType *gm_real, ValType *gm_imag)
             {
-                ValType real[16] = {0, S2I, 0, 0,
-                                    S2I, 0, 0, 0,
-                                    0, 0, 0, S2I,
-                                    0, 0, S2I, 0};
-                ValType imag[16] = {0, 0, 0, S2I,
-                                    0, 0, -S2I, 0,
-                                    0, S2I, 0, 0,
-                                    -S2I, 0, 0, 0};
-                memcpy(gm_real, real, 16 * sizeof(ValType));
-                memcpy(gm_imag, imag, 16 * sizeof(ValType));
+                memcpy(gm_real, ecr_real, sizeof(ecr_real));
+                memcpy(gm_imag, ecr_imag, sizeof(ecr_imag));
                 return OP::C2;
             });
         GateFactory::getInstance().registerGate(

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/dm_gpu_state.cuh"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -121,41 +122,40 @@ namespace NWQSim
         {
             rng.seed(seed);
         }
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            // TODO: Implement HIP outer product
-            if (format != "dm")
+            if (format == "dm")
             {
-                throw std::runtime_error("HIP SV outer product not yet implemented\n");
+                state_io::read(fpath, dm_real_cpu, dm_imag_cpu, dm_size);
+                gpu_state::upload(dm_real, dm_real_cpu, dm_size);
+                gpu_state::upload(dm_imag, dm_imag_cpu, dm_size);
             }
-            if (instream.is_open())
+            else if (format == "sv")
             {
-                instream.read((char *)dm_real_cpu, dm_size * sizeof(ValType));
-                instream.read((char *)dm_imag_cpu, dm_size * sizeof(ValType));
-                hipSafeCall(hipMemcpy(dm_real, dm_real_cpu,
-                                      dm_size, hipMemcpyHostToDevice));
-                hipSafeCall(hipMemcpy(dm_imag, dm_imag_cpu,
-                                      dm_size, hipMemcpyHostToDevice));
-                instream.close();
+                // Reuse the host and measurement buffers. Only psi crosses the bus.
+                const IdxType bytes = (IdxType{1} << n_qubits) * sizeof(ValType);
+                state_io::read(fpath, dm_real_cpu, dm_imag_cpu, bytes);
+                gpu_state::upload(m_real, dm_real_cpu, bytes);
+                gpu_state::upload(m_imag, dm_imag_cpu, bytes);
+                gpu_state::from_vector(dm_real, dm_imag, m_real, m_imag, n_qubits, 0, dim);
             }
+            else
+                throw std::invalid_argument("DM-Sim requires an initial state in sv or dm format");
         }
-        virtual void dump_res_state(std::string outpath) override
+
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                hipSafeCall(hipMemcpy(dm_real_cpu, dm_real,
-                                      dm_size, hipMemcpyDeviceToHost));
-                hipSafeCall(hipMemcpy(dm_imag_cpu, dm_imag,
-                                      dm_size, hipMemcpyDeviceToHost));
-                outstream.write((char *)dm_real_cpu, dm_size);
-                outstream.write((char *)dm_imag_cpu, dm_size);
-                outstream.close();
-            }
-        };
+            gpu_state::download(dm_real_cpu, dm_real, dm_size);
+            gpu_state::download(dm_imag_cpu, dm_imag, dm_size);
+            state_io::write(outpath, dm_real_cpu, dm_imag_cpu, dm_size);
+        }
+
+        ValType fidelity(std::shared_ptr<QuantumState> other) override
+        {
+            return gpu_state::fidelity(dm_real, dm_imag, other->get_real(), other->get_imag(),
+                                       n_qubits, 0, dim, m_real);
+        }
+
         virtual ValType *get_real() const override { return dm_real; };
         virtual ValType *get_imag() const override { return dm_imag; };
 
@@ -177,7 +177,8 @@ namespace NWQSim
             bool is_mc = false;
 
 #ifdef FP64_HIPMC_AVAILABLE
-            is_mc = Config::ENABLE_MATRIX_CORE;
+            // Each accelerated C4 tile reads 16 groups of 16 entries without a tail check.
+            is_mc = Config::ENABLE_MATRIX_CORE && dim >= 16 * 16;
 #endif
 
             DM_HIP *dm_gpu;
@@ -212,22 +213,23 @@ namespace NWQSim
 
             sim_timer.start_timer();
 
-            hipLaunchCooperativeKernel((void *)dm_simulation_kernel_hip, gridDim,
-                                       THREADS_CTA_HIP, args, smem_size, 0);
+            gpu_state::check(hipLaunchCooperativeKernel((void *)dm_simulation_kernel_hip, gridDim,
+                                                        THREADS_CTA_HIP, args, smem_size, 0));
             hipSafeCall(hipDeviceSynchronize());
 
             sim_timer.stop_timer();
             sim_time = sim_timer.measure();
 
             // Copy the results back to CPU
-            hipSafeCall(hipMemcpy(results, results_gpu, n_measures * sizeof(IdxType), hipMemcpyDeviceToHost));
+            if (n_measures > 0)
+                hipSafeCall(hipMemcpy(results, results_gpu, n_measures * sizeof(IdxType), hipMemcpyDeviceToHost));
             hipCheckError();
 
             if (Config::PRINT_SIM_TRACE)
             {
                 printf("\n============== DM-Sim (HIP) ===============\n");
                 printf("n_qubits:%lld, n_gates:%lld, sim_gates:%lld, ngpus:%d, MatrixCore: %s, comp:%.3lf ms, comm:%.3lf ms, sim:%.3lf ms, mem:%.3lf MB, mem_per_gpu:%.3lf MB\n",
-                       n_qubits, origional_gates, n_gates, 1, (Config::ENABLE_MATRIX_CORE ? "Enabled" : "Disabled"), sim_time, 0.,
+                       n_qubits, origional_gates, n_gates, 1, (is_mc ? "Enabled" : "Disabled"), sim_time, 0.,
                        sim_time, gpu_mem / 1024 / 1024, gpu_mem / 1024 / 1024);
                 printf("=====================================\n");
             }
@@ -267,10 +269,9 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            hipSafeCall(hipMemcpy(dm_real_cpu, dm_real, dm_size, hipMemcpyDeviceToHost));
-            hipSafeCall(hipMemcpy(dm_imag_cpu, dm_imag, dm_size, hipMemcpyDeviceToHost));
-
-            IdxType num = ((IdxType)1 << n_qubits);
+            const IdxType num = IdxType{1} << n_qubits;
+            gpu_state::download_diagonal(dm_real, dm_imag, m_real, m_imag, dm_real_cpu, dm_imag_cpu,
+                                         num, 0, num);
             printf("----- DMSim ------\n");
             for (IdxType i = 0; i < num; i++)
             {
@@ -338,6 +339,9 @@ namespace NWQSim
                 else if (g.op_name == OP::MA)
                     n_slots += g.repetition;
             }
+
+            if (n_slots == 0)
+                return 0;
 
             // Prepare randoms and results memory
             SAFE_FREE_HOST_HIP(results);

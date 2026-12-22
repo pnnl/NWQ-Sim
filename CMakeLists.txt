@@ -163,6 +163,7 @@ if(NWQSIM_ENABLE_VQE)
     add_subdirectory(vqe)
 endif()
 
+include(GNUInstallDirs)
 set(NWQSIM_INSTALL_TARGETS nwqsim)
 # Create nwqsim library - if VQE exists, interface otherwise
 if (TARGET nwqsim)
@@ -192,7 +193,6 @@ add_library(nwqsim::nwqsim ALIAS nwqsim)
 
 
 # Install
-include(GNUInstallDirs)
 set(INSTALL_CONFIGDIR ${CMAKE_INSTALL_LIBDIR}/cmake/nwqsim)
 
 # Install main nwqsim library
@@ -216,6 +216,7 @@ set(NWQSIM_HEADERS
 install(FILES ${NWQSIM_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nwqsim)
 install(DIRECTORY include/svsim DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nwqsim)
 install(DIRECTORY include/dmsim DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nwqsim)
+install(DIRECTORY include/private DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nwqsim)
 install(DIRECTORY include/circuit_pass DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/nwqsim)
 
 # VQE headers are handled by the vqe/CMakeLists.txt installation
