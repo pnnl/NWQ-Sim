@@ -13,6 +13,8 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <cstdint>
+
 #include "nwq_util.hpp"
 
 #include <iostream>
@@ -198,7 +200,7 @@ namespace NWQSim
         ECR,
         /******************************************
          * Echoed Cross-Resonance Gate
-         * Implements 1/sqrt(2) (IX - XY)
+         * Qiskit order |second first>, 1/sqrt(2) (IX - XY)
          * ECR = 1/sqrt(2) * [ 0  1  0  i]
          *                   [ 1  0 -i  0]
          *                   [ 0  i  0  1]
@@ -343,7 +345,9 @@ namespace NWQSim
 
         std::string mod_op;
         std::string mod_noise;
-        ValType mod_value;
+        ValType mod_value = 0;
+        // MA samples a basis index. Only the requested wires receive readout noise.
+        uint64_t readout_mask = ~uint64_t{0};
         std::vector<IdxType> mod_qubits;
 
         Gate(enum OP _op_name,
@@ -376,7 +380,8 @@ namespace NWQSim
                               data(g.data),
                               mod_op(g.mod_op),
                               mod_noise(g.mod_noise),
-                              mod_value(g.mod_value)
+                              mod_value(g.mod_value),
+                              readout_mask(g.readout_mask)
         {
             for (auto q : g.mod_qubits)
             {

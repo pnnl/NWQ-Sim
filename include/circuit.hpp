@@ -403,7 +403,7 @@ namespace NWQSim
                         [0 0 1 0]
                         [0 0 0 i]
             */
-            Gate G(OP::CS, qubit, ctrl, 2);
+            gates->emplace_back(OP::CS, qubit, ctrl, 2);
         }
         void CSDG(IdxType ctrl, IdxType qubit)
         {
@@ -510,7 +510,7 @@ namespace NWQSim
         {
             /******************************************
              * Echoed Cross-Resonance Gate
-             * Implements 1/sqrt(2) (IX - XY)
+             * Qiskit order |second first>, 1/sqrt(2) (IX - XY)
              * ECR = 1/$\sqrt{2}$ * [ 0  1  0  i]
              *                      [ 1  0 -i  0]
              *                      [ 0  i  0  1]
@@ -595,9 +595,10 @@ namespace NWQSim
             Gate G(OP::M, qubit);
             gates->push_back(G);
         }
-        void MA(IdxType repetition) // default is pauli-Z
+        void MA(IdxType repetition, uint64_t readout_mask = ~uint64_t{0})
         {
             Gate G(OP::MA, -1, -1, 1, 0, 0, 0, repetition);
+            G.readout_mask = readout_mask;
             gates->push_back(G);
         }
         void RESET(IdxType qubit)

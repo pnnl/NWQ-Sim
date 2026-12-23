@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/mpi_reset.hpp"
 
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
@@ -42,17 +43,15 @@ namespace NWQSim
 
             cpu_scale = floor(log((double)n_cpus + 0.5) / log(2.0));
             lg2_m_cpu = n_qubits - cpu_scale;
-            m_cpu = ((IdxType)1 << (lg2_m_cpu));
-
-            sv_size_per_cpu = sv_size / n_cpus;
-
-            // CPU side initialization
             if (!is_power_of_2(n_cpus))
                 throw std::logic_error("Error: Number of CPU nodes should be power of 2.");
             if (dim % n_cpus != 0)
                 throw std::logic_error("Error: Number of CPU nodes is too large or too small.");
             if (lg2_m_cpu < 2)
                 throw std::logic_error("Error: Each CPU should have at least 2 qubits for multi-node version. Please increase qubits or reduce CPUs");
+
+            m_cpu = dim / n_cpus;
+            sv_size_per_cpu = sv_size / n_cpus;
 
             // CPU side initialization
             SAFE_ALOC_HOST(sv_real, sv_size_per_cpu);
@@ -88,6 +87,7 @@ namespace NWQSim
 
             SAFE_FREE_HOST(results);
             SAFE_FREE_HOST(results_local);
+            SAFE_FREE_HOST(randoms);
         }
 
         void reset_state() override
@@ -102,74 +102,38 @@ namespace NWQSim
                 sv_real[0] = 1.;
         }
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, m_cpu, i_proc, rng, false, &reset::mpi, nullptr, m_real, m_imag};
+        }
+
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
         }
 
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
             if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                instream.seekg(sv_size_per_cpu * i_proc);
-                instream.read((char *)sv_real, sv_size_per_cpu);
-                instream.read((char *)sv_imag, sv_size_per_cpu);
-                instream.close();
-            }
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::read_vector(comm_global, fpath, sv_real, sv_imag, sv_size,
+                                  i_proc * sv_size_per_cpu, sv_size_per_cpu);
         }
 
-        virtual void dump_res_state(std::string outpath) override
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            IdxType ticket = 1;
-            // synchronize the file writes with a basic point-point ticket lock
-            if (i_proc != 0)
-            {
-                MPI_Recv(&ticket, 1, MPI_INT64_T, i_proc - 1, i_proc, comm_global, MPI_STATUS_IGNORE);
-            }
-            if (outstream.is_open())
-            {
-                // append to the end of the file
-                outstream.seekp(0, std::ios::end);
-                outstream.write((char *)sv_real, sizeof(ValType) * sv_size_per_cpu);
-                outstream.close();
-            }
-            if (i_proc != n_cpus - 1)
-            {
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-            }
-            // now for the imaginary part
-            ticket = 1;
-            // synchronize the file writes with a basic point-point ticket lock
-            if (i_proc != 0)
-            {
-                MPI_Recv(&ticket, 1, MPI_INT64_T, i_proc - 1, i_proc, comm_global, MPI_STATUS_IGNORE);
-            }
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                // append to the end of the file
-                outstream.seekp(0, std::ios::end);
-                outstream.write((char *)sv_imag, sv_size_per_cpu);
-                outstream.close();
-            }
-            if (i_proc != n_cpus - 1)
-            {
-                MPI_Send(&ticket, 1, MPI_INT64_T, i_proc + 1, i_proc + 1, comm_global);
-            }
-        };
+            state_io::write_distributed(comm_global, outpath, sv_real, sv_imag,
+                                        sv_size, sv_size_per_cpu, i_proc);
+        }
+
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
 
-            std::vector<SVGate> gates = fuse_circuit_sv(circuit);
+            bool split_reset = false;
+            auto gates = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return sim_reset_trajectory(circuit);
 
             IdxType n_gates = gates.size();
             assert(circuit->num_qubits() == n_qubits);
@@ -270,7 +234,7 @@ namespace NWQSim
             double local_result = 0.0;
             for (IdxType i = 0; i < m_cpu; ++i)
             {
-                bool parity = __builtin_parity(i + offset);
+                bool parity = __builtin_parityll(i + offset);
                 local_result += (parity ? -1.0 : 1.0) * (sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i]);
             }
 
@@ -285,34 +249,7 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            ValType *sv_diag_real = NULL;
-            ValType *sv_diag_imag = NULL;
-            if (i_proc == 0)
-                SAFE_ALOC_HOST(sv_diag_real, dim * sizeof(ValType));
-            if (i_proc == 0)
-                SAFE_ALOC_HOST(sv_diag_imag, dim * sizeof(ValType));
-
-            MPI_Barrier(MPI_COMM_WORLD);
-            MPI_Gather(sv_real, m_cpu, MPI_DOUBLE,
-                       &sv_diag_real[i_proc * m_cpu], m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-            MPI_Gather(sv_imag, m_cpu, MPI_DOUBLE,
-                       &sv_diag_imag[i_proc * m_cpu], m_cpu, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-            MPI_Barrier(MPI_COMM_WORLD);
-
-            if (i_proc == 0)
-            {
-                IdxType num = ((IdxType)1 << n_qubits);
-                printf("----- SVSim ------\n");
-                for (IdxType i = 0; i < num; i++)
-                {
-                    printf("(%.3lf,%.3lfj) ", sv_diag_real[i], sv_diag_imag[i]);
-                    if ((i + 1) % 8 == 0)
-                        printf("\n");
-                }
-                printf("\n");
-                SAFE_FREE_HOST(sv_diag_real);
-                SAFE_FREE_HOST(sv_diag_imag);
-            }
+            state_io::print_vector(comm_global, sv_real, sv_imag, m_cpu);
         }
 
     protected:
@@ -349,7 +286,7 @@ namespace NWQSim
         std::mt19937 rng;
         std::uniform_real_distribution<ValType> uni_dist;
 
-        void simulation_kernel(std::vector<SVGate> gates)
+        void simulation_kernel(const std::vector<SVGate> &gates)
         {
 
             auto start = std::chrono::steady_clock::now();
@@ -361,7 +298,7 @@ namespace NWQSim
                 if (Config::PRINT_SIM_TRACE && i_proc == 0)
                     printProgressBar(i, n_gates, start);
 
-                auto g = gates[i];
+                const auto &g = gates[i];
 
                 // only need sync when operating on remote qubits
                 if ((g.ctrl >= lg2_m_cpu) || (g.qubit >= lg2_m_cpu))
@@ -369,11 +306,7 @@ namespace NWQSim
                     BARR_MPI;
                 }
 
-                if (g.op_name == OP::RESET)
-                {
-                    RESET_GATE(g.qubit);
-                }
-                else if (g.op_name == OP::M)
+                if (g.op_name == OP::M)
                 {
                     M_GATE(g.qubit);
                 }
@@ -453,6 +386,24 @@ namespace NWQSim
             }
         }
 
+        // MPI counts are int *elements*. Preserve the single message and
+        // its tag on ordinary partitions, including the SWAP path.
+        template <bool send>
+        static void transfer(ValType *plane, IdxType count, int peer, int tag)
+        {
+            constexpr IdxType limit = std::numeric_limits<int>::max();
+            while (count > 0)
+            {
+                const int n = static_cast<int>(std::min(count, limit));
+                if constexpr (send)
+                    MPI_Send(plane, n, MPI_DOUBLE, peer, tag, MPI_COMM_WORLD);
+                else
+                    MPI_Recv(plane, n, MPI_DOUBLE, peer, tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                plane += n;
+                count -= n;
+            }
+        }
+
         void C1V2_GATE(const ValType *gm_real, const ValType *gm_imag, const IdxType qubit)
         {
             const IdxType per_pe_work = ((dim) >> (cpu_scale));
@@ -468,19 +419,19 @@ namespace NWQSim
                 if (i_proc > pair_cpu)
                 {
                     // Send own partial statevector to remote nodes
-                    MPI_Send(sv_real, per_pe_work, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                    MPI_Send(sv_imag, per_pe_work, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
+                    transfer<true>(sv_real, per_pe_work, pair_cpu, 0);
+                    transfer<true>(sv_imag, per_pe_work, pair_cpu, 1);
                     // Recevive partial statevector back
-                    MPI_Recv(sv_real, per_pe_work, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    MPI_Recv(sv_imag, per_pe_work, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                    transfer<false>(sv_real, per_pe_work, pair_cpu, 2);
+                    transfer<false>(sv_imag, per_pe_work, pair_cpu, 3);
                 }
                 else
                 {
                     ValType *sv_real_remote = m_real;
                     ValType *sv_imag_remote = m_imag;
 
-                    MPI_Recv(sv_real_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    MPI_Recv(sv_imag_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                    transfer<false>(sv_real_remote, per_pe_work, pair_cpu, 0);
+                    transfer<false>(sv_imag_remote, per_pe_work, pair_cpu, 1);
 
                     for (IdxType i = 0; i < per_pe_work; i++)
                     {
@@ -498,8 +449,8 @@ namespace NWQSim
                         LOCAL_P(sv_real_remote, i, real_pos1);
                         LOCAL_P(sv_imag_remote, i, imag_pos1);
                     }
-                    MPI_Send(sv_real_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD);
-                    MPI_Send(sv_imag_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD);
+                    transfer<true>(sv_real_remote, per_pe_work, pair_cpu, 2);
+                    transfer<true>(sv_imag_remote, per_pe_work, pair_cpu, 3);
                 }
             }
         }
@@ -585,18 +536,18 @@ namespace NWQSim
                 if (i_proc > pair_cpu)
                 {
                     // Send own partial statevector to remote nodes
-                    MPI_Send(sv_real, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                    MPI_Send(sv_imag, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
+                    transfer<true>(sv_real, per_pe_num, pair_cpu, 0);
+                    transfer<true>(sv_imag, per_pe_num, pair_cpu, 1);
                     // Recevive partial statevector back
-                    MPI_Recv(sv_real, per_pe_num, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    MPI_Recv(sv_imag, per_pe_num, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                    transfer<false>(sv_real, per_pe_num, pair_cpu, 2);
+                    transfer<false>(sv_imag, per_pe_num, pair_cpu, 3);
                 }
                 else
                 {
                     ValType *sv_real_remote = m_real;
                     ValType *sv_imag_remote = m_imag;
-                    MPI_Recv(sv_real_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    MPI_Recv(sv_imag_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                    transfer<false>(sv_real_remote, per_pe_num, pair_cpu, 0);
+                    transfer<false>(sv_imag_remote, per_pe_num, pair_cpu, 1);
 
                     IdxType index = (i_proc >> (q - (lg2_m_cpu) + 1)) << (q - (lg2_m_cpu));
                     index |= i_proc & (((IdxType)1 << (q - (lg2_m_cpu))) - 1);
@@ -659,8 +610,8 @@ namespace NWQSim
                             LOCAL_P(sv_imag, term + SV4IDX(2), res_imag[2]);
                         }
                     }
-                    MPI_Send(sv_real_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD);
-                    MPI_Send(sv_imag_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD);
+                    transfer<true>(sv_real_remote, per_pe_num, pair_cpu, 2);
+                    transfer<true>(sv_imag_remote, per_pe_num, pair_cpu, 3);
                 }
             }
         }
@@ -764,8 +715,8 @@ namespace NWQSim
                 if (i_proc > pair_cpu)
                 {
                     // Send own partial statevector to remote nodes
-                    MPI_Send(sv_real, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                    MPI_Send(sv_imag, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
+                    transfer<true>(sv_real, per_pe_num, pair_cpu, 0);
+                    transfer<true>(sv_imag, per_pe_num, pair_cpu, 1);
                 }
                 else
                 {
@@ -775,8 +726,8 @@ namespace NWQSim
                     // printf("%d %d %d %d\n", i_proc, (index)*per_pe_work, (index + 1) * per_pe_work, dim);
                     ValType *sv_real_remote = m_real;
                     ValType *sv_imag_remote = m_imag;
-                    MPI_Recv(sv_real_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    MPI_Recv(sv_imag_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                    transfer<false>(sv_real_remote, per_pe_num, pair_cpu, 0);
+                    transfer<false>(sv_imag_remote, per_pe_num, pair_cpu, 1);
                     std::vector<bool> markers;
                     if (i_proc == 0)
                     {
@@ -986,8 +937,8 @@ namespace NWQSim
                 if (i_proc > pair_cpu)
                 {
                     // Send own partial statevector to remote nodes
-                    MPI_Send(sv_real, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                    MPI_Send(sv_imag, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
+                    transfer<true>(sv_real, per_pe_num, pair_cpu, 0);
+                    transfer<true>(sv_imag, per_pe_num, pair_cpu, 1);
                     // Recieve partial statevector back
                     return 0.0;
                 }
@@ -998,8 +949,8 @@ namespace NWQSim
                     // printf("%d %d %d %d\n", i_proc, (index)*per_pe_work, (index + 1) * per_pe_work, dim);
                     ValType *sv_real_remote = m_real;
                     ValType *sv_imag_remote = m_imag;
-                    MPI_Recv(sv_real_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    MPI_Recv(sv_imag_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                    transfer<false>(sv_real_remote, per_pe_num, pair_cpu, 0);
+                    transfer<false>(sv_imag_remote, per_pe_num, pair_cpu, 1);
 
                     for (IdxType i = index * per_pe_work; i < (index + 1) * per_pe_work; i++)
                     {
@@ -1060,62 +1011,16 @@ namespace NWQSim
         {
             SAFE_FREE_HOST(results);
             SAFE_ALOC_HOST(results, sizeof(IdxType));
-            memset(results, 0, sizeof(IdxType));
-            auto rand = uni_dist(rng);
-
-            const IdxType per_pe_work = ((dim) >> (cpu_scale));
-            // ValType *m_real = this->m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            ValType sum = 0;
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < m_cpu; i++)
-            {
-                IdxType idx = (i_proc)*per_pe_work + i;
-                if ((idx & mask) != 0)
-                    sum += sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType offset = i_proc * m_cpu;
+            auto w = measurement::bit_weights(sv_real, sv_imag, m_cpu, offset, mask);
             BARR_MPI;
-            MPI_Allreduce(&sum, &prob_of_one, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+            reset::mpi.sum(w);
             BARR_MPI;
-            const bool measured_one = rand < prob_of_one;
-            if (measured_one)
-            {
-                ValType factor = 1. / sqrt(prob_of_one);
-                for (IdxType i = 0; i < m_cpu; i++)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                    else
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                }
-            }
-            else
-            {
-                ValType factor = 1. / sqrt(1. - prob_of_one);
-                for (IdxType i = 0; i < m_cpu; i++)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            results[0] = measured_one;
+            const bool one = w.draw(uni_dist(rng));
+            results[0] = one;
+            measurement::collapse(sv_real, sv_imag, m_cpu, offset, mask, one,
+                                  1.0 / std::sqrt(one ? w.selected : w.other));
             BARR_MPI;
         }
         // Compute the expectation value for a single operator in the diagonal basis
@@ -1163,9 +1068,6 @@ namespace NWQSim
             for (IdxType i = 0; i < repetition; i++)
                 randoms[i] = uni_dist(rng);
 
-            const IdxType n_size = (IdxType)1 << (n_qubits);
-            ValType *m_real = this->m_real;
-
             ValType reduce = 0;
             ValType partial = 0;
             for (IdxType i = 0; i < m_cpu; i++)
@@ -1186,112 +1088,20 @@ namespace NWQSim
                 m_real[i] = m_real[i - 1] + ((sv_real[i - 1] * sv_real[i - 1]) + (sv_imag[i - 1] * sv_imag[i - 1]));
             BARR_MPI;
 
-            for (IdxType j = 0; j < n_size; j++)
+            // The last lower bound <= r owns this shot. upper_bound skips
+            // zero-width intervals, preserving the original [lower, upper)
+            // convention, random stream and cross-rank MAX reduction.
+            const double upper = i_proc + 1 == n_cpus ? 1.0 : partial;
+            for (IdxType i = 0; i < repetition; ++i)
             {
-                IdxType local_cpu = j >> (lg2_m_cpu);
-                IdxType local_j = j & (m_cpu - 1);
-                if (local_cpu == i_proc)
-                {
-                    ValType lower = LOCAL_G(m_real, j);
-                    ValType upper = 0;
-                    if (j + 1 == n_size)
-                        upper = 1.0; // last element
-                    else
-                        upper = (local_j + 1 == m_cpu) ? partial : m_real[local_j + 1]; // last element per node
-
-                    for (IdxType i = 0; i < repetition; i++)
-                    {
-                        ValType r = randoms[i];
-                        // all nodes store partial results locally. since other entires are all
-                        // zeros, we can do all-reduce to merge
-                        if (lower <= r && r < upper)
-                            results_local[i] = j;
-                    }
-                }
+                const double r = randoms[i];
+                if (r < m_real[0] || (r >= upper && r >= m_real[m_cpu - 1]))
+                    continue;
+                const auto end = std::upper_bound(m_real, m_real + m_cpu, r);
+                results_local[i] = i_proc * m_cpu + (end - m_real) - 1;
             }
             BARR_MPI;
             MPI_Allreduce(results_local, results, repetition, MPI_LONG_LONG, MPI_MAX, MPI_COMM_WORLD);
-        }
-
-        void RESET_GATE(const IdxType qubit)
-        {
-            const IdxType per_pe_work = ((dim) >> (cpu_scale));
-            ValType *m_real = this->m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            ValType sum = 0;
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < m_cpu; i++)
-            {
-                IdxType idx = (i_proc)*per_pe_work + i;
-                if ((idx & mask) != 0)
-                    sum += sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-            BARR_MPI;
-            MPI_Allreduce(&sum, &prob_of_one, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-            BARR_MPI;
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType factor = 1.0 / sqrt(1.0 - prob_of_one);
-                for (IdxType i = 0; i < m_cpu; i++)
-                {
-                    IdxType idx = (i_proc)*per_pe_work + i;
-                    if ((idx & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-                if (qubit >= lg2_m_cpu) // remote qubit, need switch
-                {
-                    IdxType pair_cpu = (i_proc) ^ ((IdxType)1 << (qubit - (lg2_m_cpu)));
-                    assert(pair_cpu != i_proc);
-                    ValType *sv_real_remote = m_real;
-                    ValType *sv_imag_remote = m_imag;
-
-                    if (i_proc > pair_cpu)
-                    {
-                        MPI_Send(sv_real, per_pe_work, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                        MPI_Send(sv_imag, per_pe_work, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
-                        MPI_Recv(sv_real_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                        MPI_Recv(sv_imag_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                    }
-                    else
-                    {
-                        MPI_Recv(sv_real_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                        MPI_Recv(sv_imag_remote, per_pe_work, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-
-                        MPI_Send(sv_real, per_pe_work, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD);
-                        MPI_Send(sv_imag, per_pe_work, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD);
-                    }
-                    BARR_MPI;
-                    memcpy(sv_real, sv_real_remote, per_pe_work * sizeof(ValType));
-                    memcpy(sv_imag, sv_imag_remote, per_pe_work * sizeof(ValType));
-                }
-                else // local (ensuring dual_i is local)
-                {
-                    for (IdxType i = 0; i < per_pe_work; i++)
-                    {
-                        if ((i & mask) == 0)
-                        {
-                            IdxType dual_i = i ^ mask;
-                            sv_real[i] = sv_real[dual_i];
-                            sv_imag[i] = sv_imag[dual_i];
-                            sv_real[dual_i] = 0;
-                            sv_imag[dual_i] = 0;
-                        }
-                    }
-                }
-            }
-            BARR_MPI;
         }
 
         //============== SWAP Gate ================
@@ -1320,18 +1130,18 @@ namespace NWQSim
             if (i_proc > pair_cpu)
             {
                 // Send own partial statevector to remote nodes
-                MPI_Send(sv_real, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD);
-                MPI_Send(sv_imag, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD);
+                transfer<true>(sv_real, per_pe_num, pair_cpu, 0);
+                transfer<true>(sv_imag, per_pe_num, pair_cpu, 1);
                 // Recevive partial statevector back
-                MPI_Recv(sv_real, per_pe_num, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                MPI_Recv(sv_imag, per_pe_num, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                transfer<false>(sv_real, per_pe_num, pair_cpu, 2);
+                transfer<false>(sv_imag, per_pe_num, pair_cpu, 3);
             }
             else
             {
                 ValType *sv_real_remote = m_real;
                 ValType *sv_imag_remote = m_imag;
-                MPI_Recv(sv_real_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-                MPI_Recv(sv_imag_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+                transfer<false>(sv_real_remote, per_pe_num, pair_cpu, 0);
+                transfer<false>(sv_imag_remote, per_pe_num, pair_cpu, 1);
 
                 IdxType index = (i_proc >> (q - (lg2_m_cpu) + 1)) << (q - (lg2_m_cpu));
                 index |= i_proc & (((IdxType)1 << (q - (lg2_m_cpu))) - 1);
@@ -1361,8 +1171,8 @@ namespace NWQSim
                     LOCAL_P(sv_real, term + SV4IDX(2), res_real[2]);
                     LOCAL_P(sv_imag, term + SV4IDX(2), res_imag[2]);
                 }
-                MPI_Send(sv_real_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 2, MPI_COMM_WORLD);
-                MPI_Send(sv_imag_remote, per_pe_num, MPI_DOUBLE, pair_cpu, 3, MPI_COMM_WORLD);
+                transfer<true>(sv_real_remote, per_pe_num, pair_cpu, 2);
+                transfer<true>(sv_imag_remote, per_pe_num, pair_cpu, 3);
             }
             // BARR_MPI;
         }

@@ -157,25 +157,6 @@ uint64_t swapBits_cu (uint64_t n, uint64_t p1, uint64_t p2) {
     return result;
 }
 
-/********************************
- * Generic Kernel Routines
- ********************************/
-// implement |v1><v2|, so v2 is in the dual space and is therefore conjugated
-__global__
-void outerProduct(double* matrix_real, double* matrix_imag, double* v1_real, double* v1_imag, double* v2_real, double* v2_imag, size_t size_1, size_t size_2) {
-    // Is this fast? no. Could it be more optimized? yes. Does it get the job done for now? probably.
-    size_t tid = blockIdx.x * blockDim.x + threadIdx.x;
-    size_t n_threads = blockDim.x * gridDim.x;
-    for (size_t i = tid; i < size_1 * size_2; i += n_threads) {
-        size_t idx1 = i / size_2;
-        size_t idx2 = i % size_2;
-        double real_coeff = v1_real[idx1] * v2_real[idx2] + v1_imag[idx1] * v2_imag[idx2];
-        double imag_coeff = v1_imag[idx1] * v2_real[idx2] - v1_real[idx1] * v2_imag[idx2];
-        matrix_real[i] = real_coeff;
-        matrix_imag[i] = imag_coeff;
-    }
-}
-
 /***********************************************
  * VQE Related Functions
  ***********************************************/
@@ -217,11 +198,11 @@ __device__ double parity(unsigned long long num)
 
 
 
-__global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const int offset)
+__global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const unsigned long long offset)
 {
     extern __shared__ double sdata[]; // Shared memory to store partial sums
     int tid = threadIdx.x;
-    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto index = 1ULL * blockIdx.x * blockDim.x + threadIdx.x;
     double temp_sum = 0.0;
 
     // Each thread computes its part
@@ -253,17 +234,17 @@ __global__ void gpu_exp_z(const double *sv_real, const double *sv_imag, double *
     }
 }
 
-__global__ void gpu_exp_z_bits(const size_t *in_bits, size_t in_bits_size, const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const int offset)
+__global__ void gpu_exp_z_bits(const size_t *in_bits, size_t in_bits_size, const double *sv_real, const double *sv_imag, double *result, const unsigned long long dim, const unsigned long long offset)
 {
     extern __shared__ double sdata[]; // Shared memory to store partial sums
     int tid = threadIdx.x;
-    int index = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto index = 1ULL * blockIdx.x * blockDim.x + threadIdx.x;
     double temp_sum = 0.0;
 
     // Each thread computes its part
     if (index < dim)
     {
-        bool parityVal = hasEvenParity(index + offset, in_bits, in_bits_size);
+        bool parityVal = !hasEvenParity(index + offset, in_bits, in_bits_size);
 
         double magnitude_sq = sv_real[index] * sv_real[index] + sv_imag[index] * sv_imag[index];
         temp_sum += (parityVal ? -1.0 : 1.0) * magnitude_sq;

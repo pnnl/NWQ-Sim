@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/sv_reset_gpu.cuh"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -103,66 +104,68 @@ namespace NWQSim
             // State Vector initial state [0..0] = 1
             sv_real_cpu[0] = 1.;
             // GPU side initialization
-            hipSafeCall(hipMemcpy(sv_real, sv_real_cpu,
-                                  sv_size, hipMemcpyHostToDevice));
-            hipSafeCall(hipMemcpy(sv_imag, sv_imag_cpu,
-                                  sv_size, hipMemcpyHostToDevice));
-            hipSafeCall(hipMemset(m_real, 0, sv_size + sizeof(ValType)));
-            hipSafeCall(hipMemset(m_imag, 0, sv_size + sizeof(ValType)));
+            gpu_state::upload(sv_real, sv_real_cpu, sv_size);
+            gpu_state::upload(sv_imag, sv_imag_cpu, sv_size);
+            gpu_state::check(hipMemset(m_real, 0, sv_size + sizeof(ValType)));
+            gpu_state::check(hipMemset(m_imag, 0, sv_size + sizeof(ValType)));
+        }
+
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, dim, 0, rng, false, nullptr, &reset::gpu, m_real, m_imag, sv_real_cpu, sv_imag_cpu};
         }
 
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
         }
-        virtual void set_initial(std::string fpath, std::string format) override
+        void save_state() override
         {
-            std::ifstream instream;
-            if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                instream.read((char *)sv_real_cpu, sizeof(ValType) * dim);
-                instream.read((char *)sv_imag_cpu, sizeof(ValType) * dim);
-                load_state();
-                instream.close();
-            }
+            gpu_state::download(sv_real_cpu, sv_real, sv_size);
+            gpu_state::download(sv_imag_cpu, sv_imag, sv_size);
         }
 
-        virtual void dump_res_state(std::string outpath) override
+        void load_state() override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                save_state();
-                outstream.write((char *)sv_real_cpu, sizeof(ValType) * dim);
-                outstream.write((char *)sv_imag_cpu, sizeof(ValType) * dim);
-                outstream.close();
-            }
-        };
+            gpu_state::upload(sv_real, sv_real_cpu, sv_size);
+            gpu_state::upload(sv_imag, sv_imag_cpu, sv_size);
+        }
+
+        // The host snapshot uses the simulator's permanent staging buffers.
+        void clear_state() override {}
+
+        void set_initial(std::string fpath, std::string format) override
+        {
+            if (format != "sv")
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::read_vector(fpath, sv_real_cpu, sv_imag_cpu, sv_size);
+            load_state();
+        }
+
+        void dump_res_state(std::string outpath) override
+        {
+            save_state();
+            state_io::write(outpath, sv_real_cpu, sv_imag_cpu, sv_size);
+        }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
 
+            bool split_reset = false;
+            auto cpu_vec = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return reset::gpu_trajectory(*this, circuit, results);
             IdxType n_measures = prepare_measure(circuit->get_gates());
 
-            std::vector<SVGate> cpu_vec = fuse_circuit_sv(circuit);
-
-            // Copy the circuit to GPU
+            if (cpu_vec.empty())
+                return;
             copy_gates_to_gpu(cpu_vec);
 
             IdxType n_gates = cpu_vec.size();
 
-            SV_HIP *sv_gpu;
-            SAFE_ALOC_GPU_HIP(sv_gpu, sizeof(SV_HIP));
-            // Copy the simulator instance to GPU
-            hipSafeCall(hipMemcpy(sv_gpu, this,
-                                  sizeof(SV_HIP), hipMemcpyHostToDevice));
+            auto device_state = gpu_state::device_copy(this, sizeof(*this));
+            auto *sv_gpu = device_state.get();
 
             double sim_time;
             gpu_timer sim_timer;
@@ -174,28 +177,29 @@ namespace NWQSim
 
             dim3 gridDim(1, 1, 1);
             hipDeviceProp_t deviceProp;
-            hipSafeCall(hipGetDeviceProperties(&deviceProp, 0));
+            gpu_state::check(hipGetDeviceProperties(&deviceProp, 0));
             // 8*16 is per warp shared-memory usage for C4 TC, with real and imag
             // unsigned smem_size = THREADS_CTA_HIP/32*8*16*2*sizeof(ValType);
             unsigned smem_size = 0 * sizeof(ValType);
             int numBlocksPerSm;
-            hipSafeCall(hipOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocksPerSm,
-                                                                     simulation_kernel_hip, THREADS_CTA_HIP, smem_size));
+            gpu_state::check(hipOccupancyMaxActiveBlocksPerMultiprocessor(
+                &numBlocksPerSm, simulation_kernel_hip, THREADS_CTA_HIP, smem_size));
             gridDim.x = numBlocksPerSm * deviceProp.multiProcessorCount;
             void *args[] = {&sv_gpu, &n_gates};
-            hipSafeCall(hipDeviceSynchronize());
+            gpu_state::check(hipDeviceSynchronize());
 
             sim_timer.start_timer();
 
-            hipSafeCall(hipLaunchCooperativeKernel((void *)simulation_kernel_hip, gridDim,
-                                                   THREADS_CTA_HIP, args, smem_size, 0));
-            hipSafeCall(hipDeviceSynchronize());
+            gpu_state::check(hipLaunchCooperativeKernel(
+                (void *)simulation_kernel_hip, gridDim, THREADS_CTA_HIP, args, smem_size, 0));
+            gpu_state::check(hipDeviceSynchronize());
 
             sim_timer.stop_timer();
             sim_time = sim_timer.measure();
 
             // Copy the results back to CPU
-            hipSafeCall(hipMemcpy(results, results_gpu, n_measures * sizeof(IdxType), hipMemcpyDeviceToHost));
+            if (n_measures > 0)
+                gpu_state::download(results, results_gpu, n_measures * sizeof(IdxType));
             hipCheckError();
 
             if (Config::PRINT_SIM_TRACE)
@@ -206,7 +210,6 @@ namespace NWQSim
                        sim_time, gpu_mem / 1024 / 1024, gpu_mem / 1024 / 1024);
                 printf("=====================================\n");
             }
-            SAFE_FREE_GPU_HIP(sv_gpu);
         }
 
         IdxType *get_results() override
@@ -299,18 +302,8 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            hipSafeCall(hipMemcpy(sv_real_cpu, sv_real, sv_size, hipMemcpyDeviceToHost));
-            hipSafeCall(hipMemcpy(sv_imag_cpu, sv_imag, sv_size, hipMemcpyDeviceToHost));
-
-            IdxType num = ((IdxType)1 << n_qubits);
-            printf("----- SVSim ------\n");
-            for (IdxType i = 0; i < num; i++)
-            {
-                printf("(%.3lf,%.3lfj) ", sv_real_cpu[i], sv_imag_cpu[i]);
-                if ((i + 1) % 8 == 0)
-                    printf("\n");
-            }
-            printf("\n");
+            save_state();
+            state_io::print_vector(sv_real_cpu, sv_imag_cpu, dim);
         }
 
     public:
@@ -356,7 +349,7 @@ namespace NWQSim
             // Allocate memory on GPU
             SAFE_FREE_GPU_HIP(gates_gpu);
             SAFE_ALOC_GPU_HIP(gates_gpu, vec_size);
-            hipSafeCall(hipMemcpy(gates_gpu, cpu_vec.data(), vec_size, hipMemcpyHostToDevice));
+            gpu_state::upload(gates_gpu, cpu_vec.data(), vec_size);
         }
 
         IdxType prepare_measure(std::vector<Gate> gates)
@@ -371,6 +364,12 @@ namespace NWQSim
                     n_slots += g.repetition;
             }
 
+            if (n_slots == 0)
+            {
+                SAFE_FREE_HOST_HIP(results);
+                return 0;
+            }
+
             // Prepare randoms and results memory
             SAFE_FREE_HOST_HIP(results);
             SAFE_ALOC_HOST_HIP(results, sizeof(IdxType) * n_slots);
@@ -378,7 +377,7 @@ namespace NWQSim
 
             SAFE_FREE_GPU_HIP(results_gpu);
             SAFE_ALOC_GPU_HIP(results_gpu, sizeof(IdxType) * n_slots);
-            hipSafeCall(hipMemset(results_gpu, 0, sizeof(IdxType) * n_slots));
+            gpu_state::check(hipMemset(results_gpu, 0, sizeof(IdxType) * n_slots));
 
             SAFE_FREE_HOST_HIP(randoms);
             SAFE_ALOC_HOST_HIP(randoms, sizeof(ValType) * n_slots);
@@ -387,8 +386,7 @@ namespace NWQSim
 
             SAFE_FREE_GPU_HIP(randoms_gpu);
             SAFE_ALOC_GPU_HIP(randoms_gpu, sizeof(ValType) * n_slots);
-            hipSafeCall(hipMemcpy(randoms_gpu, randoms,
-                                  sizeof(ValType) * n_slots, hipMemcpyHostToDevice));
+            gpu_state::upload(randoms_gpu, randoms, sizeof(ValType) * n_slots);
 
             return n_slots;
         }
@@ -490,67 +488,24 @@ namespace NWQSim
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
             // ValType *m_real = m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType stride = blockDim.x * gridDim.x;
+            const IdxType n = IdxType{1} << n_qubits;
+            for (IdxType i = tid; i < n; i += stride)
+                m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
+            measurement::reduce_pair(grid, m_real, n, mask, tid, stride);
+            const double p0 = m_real[0], p1 = m_real[mask];
+            const bool one = p1 > 0 && (p0 == 0 || rand * (p0 + p1) < p1);
+            const double scale = 1.0 / sqrt(one ? p1 : p0);
+            for (IdxType i = tid; i < dim; i += stride)
             {
-                if ((i & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-            BARR_HIP;
-
-            // Parallel reduction
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                {
-                    m_real[i] += m_real[i + k];
-                }
-                BARR_HIP;
-            }
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            const bool measured_one = rand < prob_of_one;
-            if (measured_one)
-            {
-                ValType factor = 1. / sqrt(prob_of_one);
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                    else
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                }
-            }
-            else
-            {
-                ValType factor = 1. / sqrt(1. - prob_of_one);
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
+                const bool keep = bool((i) & mask) == one;
+                sv_real[i] = keep ? sv_real[i] * scale : 0;
+                sv_imag[i] = keep ? sv_imag[i] * scale : 0;
             }
             if (tid == 0)
-                results_gpu[cur_index] = measured_one;
-            BARR_HIP;
+                results_gpu[cur_index] = one;
+            grid.sync();
         }
 
         __device__ __inline__ void MA_GATE(const IdxType repetition, const IdxType cur_index)
@@ -616,91 +571,6 @@ namespace NWQSim
             BARR_HIP;
         }
 
-        __device__ __inline__ void RESET_GATE(const IdxType qubit)
-        {
-            grid_group grid = this_grid();
-            const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            // ValType *m_real = m_real;
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-            {
-                if ((i & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-            }
-
-            BARR_HIP;
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                {
-                    m_real[i] += m_real[i + k];
-                }
-                BARR_HIP;
-            }
-
-            BARR_HIP;
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType factor = 1.0 / sqrt(1.0 - prob_of_one);
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                        m_real[i] = sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i];
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                        m_real[i] = 0;
-                    }
-                }
-                BARR_HIP;
-                for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-                {
-                    for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                    {
-                        m_real[i] += m_real[i + k];
-                    }
-                    BARR_HIP;
-                }
-                ValType norm = m_real[0];
-                grid.sync();
-                if (abs(norm - 1.0) > 0)
-                {
-                    ValType factor = 1.0 / sqrt(norm);
-                    for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                    {
-                        sv_real[i] *= factor;
-                        sv_imag[i] *= factor;
-                    }
-                }
-            }
-            // becuase qubit=0 probability is 0, we can't simply normalize
-            else
-            {
-                for (IdxType i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        IdxType dual_i = i ^ mask;
-                        sv_real[i] = sv_real[dual_i];
-                        sv_imag[i] = sv_imag[dual_i];
-                        sv_real[dual_i] = 0;
-                        sv_imag[dual_i] = 0;
-                    }
-                }
-            }
-            BARR_HIP;
-        }
         virtual ValType *get_real() const override { return sv_real; };
         virtual ValType *get_imag() const override { return sv_imag; };
     };
@@ -727,10 +597,6 @@ namespace NWQSim
             else if (op_name == OP::C2)
             {
                 sv_gpu->C2_GATE(gm_real, gm_imag, ctrl, qubit);
-            }
-            else if (op_name == OP::RESET)
-            {
-                sv_gpu->RESET_GATE(qubit);
             }
             else if (op_name == OP::M)
             {

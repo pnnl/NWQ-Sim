@@ -54,7 +54,7 @@ SV-Sim supports the following quantum gates as the interface based on [OpenQASM-
 | SWAP | SWAP(ctrl, q) | Swap gate on ctrl and q |
 | M  | M(q) | measure qubit q on pauli-Z basis |
 | MA | MA(n) | sample all qubits for n shots all-together |
-| RESET  | RESET(q) | reset qubit q  to zero state | 
+| RESET | RESET(q) | Set q to zero. A statevector represents one trajectory, while a density matrix retains the complete mixture. See [RESET and shots](doc/user_manual.md#reset-and-shots). |
 
 
 Internally, it supports arbitrary 1 or 2 qubit gates for optimization and extension to support new gates:
@@ -81,6 +81,8 @@ DM-Sim supports the following basis quantum gates for IBMQ devices:
 | SX | SX(q) | sqrt(X) gate on qubit q, a basis gate for IBMQ |
 | RZ | RZ(theta, q) | Rotate around Z axis for qubit q |
 | CX | CX(ctrl, q) | CNOT or Controlled X gate on qubit q|
+| ECR | ECR(a, b) | Echoed cross-resonance gate in [Qiskit operand order](https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.ECRGate), using the directed calibration for (a, b) |
+| DELAY | DELAY(duration, q) | Identity in ideal simulation, thermal relaxation during the delay with a device profile |
 
 
 #### Noisy Simulation for Rigetti devices

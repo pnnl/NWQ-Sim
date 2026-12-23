@@ -16,6 +16,7 @@
 #pragma once
 
 #include <vector>
+#include <type_traits>
 #include <cstring>
 #include <algorithm>
 
@@ -101,7 +102,7 @@ namespace NWQSim
 
         GateType SWAP(SWAP_SV);
 
-        if (sim_type == SimType::DM)
+        if constexpr (std::is_same_v<GateType, DMGate>)
             kron(SWAP_SV, SWAP_SV, SWAP, 4); // create SWAP superop for DM
 
         GateType tmp_g(get_op(2, sim_type), -1, -1);
@@ -604,9 +605,11 @@ namespace NWQSim
     }
 
     inline
-    std::vector<SVGate> fuse_circuit_sv(std::shared_ptr<NWQSim::Circuit> circuit)
+    std::vector<SVGate> fuse_circuit_sv(std::shared_ptr<NWQSim::Circuit> circuit, bool *split_reset = nullptr)
     {
-        std::vector<SVGate> gates = GateFactory::getInstance().getSVGates(circuit->get_gates());
+        std::vector<SVGate> gates = GateFactory::getInstance().getSVGates(*circuit->gates, split_reset);
+        if (gates.empty())
+            return gates;
 
         if (!Config::ENABLE_FUSION)
         {
@@ -617,9 +620,10 @@ namespace NWQSim
         return fuse_circuit_gates(gates, n_qubits, SimType::SV);
     }
     inline
-    std::vector<DMGate> fuse_circuit_dm(std::shared_ptr<NWQSim::Circuit> circuit)
+    std::vector<DMGate> fuse_circuit_dm(std::shared_ptr<NWQSim::Circuit> circuit,
+                                        std::unique_ptr<NoiseModel> &active_noise)
     {
-        std::vector<DMGate> gates = getDMGates(circuit->get_gates(), circuit->num_qubits());
+        std::vector<DMGate> gates = getDMGates(*circuit->gates, circuit->num_qubits(), active_noise);
 
         if (!Config::ENABLE_FUSION)
         {
@@ -636,4 +640,9 @@ namespace NWQSim
         return fused_circuit;
     }
 
+    inline std::vector<DMGate> fuse_circuit_dm(std::shared_ptr<NWQSim::Circuit> circuit)
+    {
+        std::unique_ptr<NoiseModel> noise;
+        return fuse_circuit_dm(circuit, noise);
+    }
 } // end of NWQSim

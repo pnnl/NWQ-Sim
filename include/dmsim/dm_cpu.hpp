@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/dm_reset.hpp"
+#include "../private/state_io.hpp"
 
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
@@ -23,6 +25,7 @@ namespace NWQSim
 {
     class DM_CPU : public QuantumState
     {
+        std::unique_ptr<NoiseModel> active_noise;
 
     public:
         DM_CPU(IdxType _n_qubits) : QuantumState(SimType::DM)
@@ -65,6 +68,7 @@ namespace NWQSim
 
         void reset_state() override
         {
+            active_noise.reset();
             // Reset CPU input & output
             memset(dm_real, 0, dm_size);
             memset(dm_imag, 0, dm_size);
@@ -77,67 +81,43 @@ namespace NWQSim
         {
             rng.seed(seed);
         }
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
-            instream.open(fpath, std::ios::in | std::ios::binary);
+            active_noise.reset();
             if (format == "dm")
             {
-                if (instream.is_open())
-                {
-                    instream.read((char *)dm_real, dm_size * sizeof(ValType));
-                    instream.read((char *)dm_imag, dm_size * sizeof(ValType));
-                    instream.close();
-                }
+                state_io::read(fpath, dm_real, dm_imag, dm_size);
+                return;
             }
-            else
+            if (format != "sv")
+                throw std::invalid_argument("DM-Sim requires an initial state in sv or dm format");
+
+            // m_real holds a full diagonal. Reuse it for Re(psi) until the
+            // next measurement. rho[row,col] = psi[row] * conj(psi[col]).
+            const IdxType n = IdxType{1} << n_qubits;
+            std::unique_ptr<ValType[]> imag(new ValType[n]);
+            state_io::read_vector(fpath, m_real, imag.get(), n * sizeof(ValType));
+            for (IdxType row = 0; row < n; ++row)
             {
-                // input is a statevector, take the outer product
-                IdxType sv_size = 1 << n_qubits;
-                ValType *imag_buffer = new ValType[sv_size];
-                instream.read((char *)m_real, sv_size * sizeof(ValType));
-                instream.read((char *)imag_buffer, sv_size * sizeof(ValType));
-                instream.close();
-                for (IdxType ind = 0; ind < sv_size; ind++)
+                const ValType a = m_real[row], b = imag[row];
+                for (IdxType col = 0; col < n; ++col)
                 {
-                    ValType a = m_real[ind];
-                    ValType b = imag_buffer[ind];
-                    for (IdxType j = 0; j < sv_size; j++)
-                    {
-                        ValType c = m_real[j];
-                        ValType d = -imag_buffer[j];
-                        dm_real[ind * sv_size + j] = a * c - d * b;
-                        dm_imag[ind * sv_size + j] = d * a + c * b;
-                    }
+                    dm_real[row * n + col] = a * m_real[col] + b * imag[col];
+                    dm_imag[row * n + col] = b * m_real[col] - a * imag[col];
                 }
-                std::memset(m_real, 0, sv_size);
             }
         }
-        virtual void dump_res_state(std::string outpath) override
+
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                std::cout << "Writing density matrix to " << outpath << std::endl;
-                outstream.write((char *)dm_real, sizeof(ValType) * dim);
-                outstream.write((char *)dm_imag, sizeof(ValType) * dim);
-                outstream.close();
-            }
-            else
-            {
-                std::cout << "Could not open " + outpath << std::endl;
-                throw std::runtime_error("Could not open " + outpath + "\n");
-            }
-        };
+            state_io::write(outpath, dm_real, dm_imag, dm_size);
+        }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
 
-            std::vector<DMGate> gates = fuse_circuit_dm(circuit);
-
-            // getDMGates(circuit->get_gates(), circuit->num_qubits());
+            std::vector<DMGate> gates = fuse_circuit_dm(circuit, active_noise);
 
             IdxType n_gates = gates.size();
 
@@ -164,6 +144,8 @@ namespace NWQSim
             //=========================================
         }
 
+        ReadoutContext readout_context() override { return {active_noise.get(), rng}; }
+
         IdxType *get_results() override
         {
             return results;
@@ -171,13 +153,27 @@ namespace NWQSim
 
         IdxType measure(IdxType qubit) override
         {
-            M_GATE(qubit);
+            if (Config::ENABLE_NOISE)
+            {
+                auto circuit = std::make_shared<Circuit>(n_qubits);
+                circuit->M(qubit);
+                sim(circuit);
+            }
+            else
+                M_GATE(qubit);
             return results[0];
         }
 
         IdxType *measure_all(IdxType repetition) override
         {
-            MA_GATE(repetition);
+            if (Config::ENABLE_NOISE)
+            {
+                auto circuit = std::make_shared<Circuit>(n_qubits);
+                circuit->MA(repetition);
+                sim(circuit);
+            }
+            else
+                MA_GATE(repetition);
             return results;
         }
 
@@ -219,28 +215,31 @@ namespace NWQSim
 
         virtual ValType fidelity(std::shared_ptr<QuantumState> other) override
         {
-            ValType result_real = 0;
-            ValType result_imag = 0;
-            const IdxType block_size = 32;
-            IdxType vector_dim = (IdxType)1 << n_qubits;
-            double *sv_real = other->get_real();
-            double *sv_imag = other->get_imag();
-            for (IdxType ind = 0; ind < vector_dim; ind++)
+            // Compensate between rows to limit FP64 roundoff from
+            // accumulating over the entire density matrix.
+            measurement::Sum real, imaginary;
+            const IdxType width = IdxType{1} << n_qubits;
+            const auto *vr = other->get_real();
+            const auto *vi = other->get_imag();
+            for (IdxType r = 0; r < width; ++r)
             {
-                ValType a = sv_real[ind];
-                ValType b = -sv_imag[ind];
-                for (IdxType j = 0; j < vector_dim; j++)
+                ValType row_real = 0, row_imag = 0;
+                for (IdxType c = 0; c < width; ++c)
                 {
-                    ValType c = dm_real[ind * vector_dim + j];
-                    ValType d = dm_imag[ind * vector_dim + j];
-                    ValType g = sv_real[j];
-                    ValType f = sv_imag[j];
-                    result_real += a * c * g - a * d * f - b * c * f - b * d * g;
-                    result_imag += a * c * f + a * d * g + b * c * g - b * d * f;
+                    const IdxType i = r * width + c;
+                    const ValType x = dm_real[i] * vr[c] - dm_imag[i] * vi[c];
+                    const ValType y = dm_imag[i] * vr[c] + dm_real[i] * vi[c];
+                    row_real += vr[r] * x + vi[r] * y;
+                    row_imag += vr[r] * y - vi[r] * x;
                 }
+                real.add(row_real);
+                imaginary.add(row_imag);
             }
-            assert(abs(result_imag) <= 1e-10);
-            return result_real;
+#ifndef NDEBUG
+            return state_checks::fidelity(real.value, imaginary.value);
+#else
+            return state_checks::fidelity(real.value);
+#endif
         };
 
     protected:
@@ -440,32 +439,20 @@ namespace NWQSim
 
             ValType random = uni_dist(rng);
             IdxType mask = ((IdxType)1 << qubit);
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < ((IdxType)1 << (n_qubits)); i++)
+            measurement::Weights w;
+            for (IdxType i = 0; i < (IdxType{1} << n_qubits); ++i)
             {
-                if ((i & mask) != 0)
-                    prob_of_one += fabs(dm_real[(i << (n_qubits)) + i]);
+                const double mass = std::abs(dm_real[(i << n_qubits) + i]);
+                ((i & mask) ? w.selected : w.other) += mass;
             }
-
-            ValType gm_real[16];
-            ValType gm_imag[16];
-
-            // printout gm_real and gm_imag
-            for (int i = 0; i < 16; i++)
-            {
-                gm_real[i] = 0;
-                gm_imag[i] = 0;
-            }
-
-            if (random <= prob_of_one)
-                gm_real[15] = 1.0 / prob_of_one;
-            else
-                gm_real[0] = 1.0 / (1.0 - prob_of_one);
+            const bool one = w.draw(random);
+            ValType gm_real[16]{}, gm_imag[16]{};
+            gm_real[one ? 15 : 0] = 1.0 / (one ? w.selected : w.other);
             BARR;
 
             C2_GATE(gm_real, gm_imag, qubit, qubit + n_qubits);
             BARR;
-            results[0] = (random <= prob_of_one ? 1 : 0);
+            results[0] = one;
         }
 
         void MA_GATE(const IdxType repetition)
@@ -503,23 +490,8 @@ namespace NWQSim
 
         void RESET_GATE(const IdxType qubit)
         {
-            IdxType mask = ((IdxType)1 << qubit);
-            mask = (mask << n_qubits) + mask;
-
-            for (IdxType i = 0; i < dim; i++)
-            {
-                if ((i & mask) == 0)
-                {
-                    IdxType dual_i = i ^ mask;
-                    dm_real[i] += dm_real[dual_i];
-                    dm_imag[i] += dm_imag[dual_i];
-                }
-                else
-                {
-                    dm_real[i] = 0;
-                    dm_imag[i] = 0;
-                }
-            }
+            for (IdxType i = 0; i < dim / 4; ++i)
+                reset_block(dm_real, dm_imag, i, qubit, n_qubits);
         }
     };
 

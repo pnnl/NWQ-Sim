@@ -21,11 +21,12 @@
 #include <bitset>    //  std::bitset, used for the tensor product of superoperators
 
 #include "../../gate.hpp"
+#include "../state_checks.hpp"
 
 namespace NWQSim
 {
     // Records all names of 2 qubit gates
-    std::vector<OP> gates2q{OP::CX, OP::ECR};
+    inline std::vector<OP> gates2q{OP::CX, OP::ECR};
 
     //================ Set gates =================
     inline void set_X(std::complex<double> *res)
@@ -94,7 +95,7 @@ namespace NWQSim
      * @param dim
      * @return double
      */
-    double procFid(std::complex<double> *noise_sp, int dim)
+    inline double procFid(std::complex<double> *noise_sp, int dim)
     {
         double trace = 0.0;
         double rate = 1.0 / dim;
@@ -115,7 +116,7 @@ namespace NWQSim
      * @param dim
      * @return double
      */
-    double aveGateFid(std::complex<double> *noise_sp, int dim)
+    inline double aveGateFid(std::complex<double> *noise_sp, int dim)
     { // note, dim is dimension of superoperator, which is square of state_dim
         double state_dim = std::sqrt(dim);
         double process_fidelity = procFid(noise_sp, dim);
@@ -132,7 +133,7 @@ namespace NWQSim
 
     //--------------------------------- Constants --------------------------------------
     // Pauli matrices I, X, Y, Z
-    std::complex<double> pauliMats[4][2][2] = {
+    inline std::complex<double> pauliMats[4][2][2] = {
         {{{1, 0}, {0, 0}}, {{0, 0}, {1, 0}}},  // Pauli-I
         {{{0, 0}, {1, 0}}, {{1, 0}, {0, 0}}},  // Pauli-X
         {{{0, 0}, {0, -1}}, {{0, 1}, {0, 0}}}, // Pauli-Y
@@ -140,7 +141,7 @@ namespace NWQSim
     };
 
     // Thermal relaxation error operators
-    std::complex<double> trMats[3][2][2] = {
+    inline std::complex<double> trMats[3][2][2] = {
         {{{1, 0}, {0, 0}}, {{0, 0}, {1, 0}}},  // Pauli-I
         {{{1, 0}, {0, 0}}, {{0, 0}, {-1, 0}}}, // Pauli-Z
         {{{1, 0}, {0, 0}}, {{0, 0}, {0, 0}}},  // 0-State
@@ -151,7 +152,7 @@ namespace NWQSim
     /**
      *  Printing out gate according to scientific format.
      */
-    void printGate(std::complex<double> *mat, int dim)
+    inline void printGate(std::complex<double> *mat, int dim)
     {
         std::cout.precision(std::numeric_limits<double>::max_digits10 - 1);
         for (int x = 0; x < dim; x++)
@@ -196,7 +197,7 @@ namespace NWQSim
     /**
      * Dot product between square matrices A.B = res
      */
-    void dotProd(std::complex<double> *A, std::complex<double> *B, std::complex<double> *res, int dim)
+    inline void dotProd(std::complex<double> *A, std::complex<double> *B, std::complex<double> *res, int dim)
     {
         for (int i = 0; i < dim; i++)
         {
@@ -214,7 +215,7 @@ namespace NWQSim
     /**
      * Conjugate transpose A^\dagger = res
      */
-    void dagger(std::complex<double> *A, std::complex<double> *res, int dim)
+    inline void dagger(std::complex<double> *A, std::complex<double> *res, int dim)
     {
         for (int i = 0; i < dim; i++)
         {
@@ -228,7 +229,7 @@ namespace NWQSim
     /**
      * Conjugate \bar{A} = res
      */
-    void conjbar(std::complex<double> *A, std::complex<double> *res, int dim)
+    inline void conjbar(std::complex<double> *A, std::complex<double> *res, int dim)
     {
         for (int i = 0; i < dim; i++)
         {
@@ -247,7 +248,7 @@ namespace NWQSim
      * @param sp_ops  Where to store the Liouville-Superoperator, std::complex<double> sp_ops[4][4]
      * @param n_ops number of Kraus operators
      */
-    void kr2sp1Q(std::complex<double> kr_chnnl_ops[][2][2], std::complex<double> sp_ops[4][4], int n_ops)
+    inline void kr2sp1Q(std::complex<double> kr_chnnl_ops[][2][2], std::complex<double> sp_ops[4][4], int n_ops)
     {
         const int mat_dim = 2;
         const int big_dim = mat_dim * mat_dim;
@@ -279,7 +280,7 @@ namespace NWQSim
 
     // 2-Qubit version
     // The only difference is different mat_dim
-    void kr2sp2Q(std::complex<double> kr_chnnl_ops[][4][4], std::complex<double> sp_ops[16][16], int n_ops)
+    inline void kr2sp2Q(std::complex<double> kr_chnnl_ops[][4][4], std::complex<double> sp_ops[16][16], int n_ops)
     {
         const int mat_dim = 4;
         const int big_dim = mat_dim * mat_dim;
@@ -319,7 +320,7 @@ namespace NWQSim
      * @param pos2 position
      * @return std::bitset<int_bits_size>, the bitset with swithed positions
      */
-    std::bitset<int_bits_size> swapBits(std::bitset<int_bits_size> origBitset, int pos1, int pos2)
+    inline std::bitset<int_bits_size> swapBits(std::bitset<int_bits_size> origBitset, int pos1, int pos2)
     {
         std::bitset<int_bits_size> res(origBitset);
         res.set(pos1, origBitset[pos2]);
@@ -341,7 +342,7 @@ namespace NWQSim
      * @param B 4-by-4 array, std::complex<double>, an 1-qubit superoperator
      * @param res 16-by-16 array, std::complex<double>, an 2-qubit superoperator as the combined operator from A and B
      */
-    void SuOpskronProd1q(std::complex<double> A[4][4], std::complex<double> B[4][4], std::complex<double> res[16][16])
+    inline void SuOpskronProd1q(std::complex<double> A[4][4], std::complex<double> B[4][4], std::complex<double> res[16][16])
     {
         // Compute regular tensor product first
         std::complex<double> dum_res[16][16] = {};
@@ -377,21 +378,18 @@ namespace NWQSim
      *        So the ideal gate operation U \rho U^\dagger becomes
      *         $D(U \rho U^\dagger) = (1-0.75\lambda)U \rho U^\dagger + (\lambda/4)\sum_{E \in {X,Y,Z}}(EU)\rho(EU)^\dagger$
      *
-     * @param lam,  0<= lam <= 1/(d^2-1), where d is  the dimension of matrix (i.e., 2^n)
+     * @param lam Depolarizing parameter in [0, 4/3] for one qubit.
      * @param ideal_gate 2-by-2 matrix (1-qubit gate)
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addDepErr1Q(double lam,
+    inline void addDepErr1Q(double lam,
                      std::complex<double> ideal_gate[2][2],
                      std::complex<double> sp[4][4],
                      bool add_to_gate = true)
     {
 
-        if (lam < 0.0)
-        {
-            throw std::invalid_argument("Lambda should be non-negative.");
-        }
+        state_checks::depolarizing_parameter(lam, false);
 
         // Compute super operator of ideal gate
         std::complex<double> ideal_gate_conj[2][2] = {}; // conjugate of ideal gate
@@ -464,20 +462,17 @@ namespace NWQSim
      *        where d is the dimension of the state space (2^num_of_qubits).
      *        TODO: verify the relation between p and lambda
      *        TODO: Did not multiply the ideal gate, fix it! (need to write a dot product)
-     * @param lam,  0<= lam <= 1/(d^2-1)
+     * @param lam Depolarizing parameter in [0, 16/15] for two qubits.
      * @param ideal_gate 4-by-4 matrix (2-qubit gate)
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addDepErr2Q(double lam,
+    inline void addDepErr2Q(double lam,
                      std::complex<double> ideal_gate[4][4],
                      std::complex<double> sp[16][16],
                      bool add_to_gate = true)
     {
-        if (lam < 0.0)
-        {
-            throw std::invalid_argument("Lambda should be non-negative.");
-        }
+        state_checks::depolarizing_parameter(lam, true);
         // Compute super operator of ideal gate
         std::complex<double> ideal_gate_conj[4][4] = {}; // conjugate of ideal gate
         conjbar(ideal_gate[0], ideal_gate_conj[0], 4);
@@ -544,11 +539,8 @@ namespace NWQSim
 
     //------------------------------------- Thermal Relaxation Errors -----------------------------------------------------------------
     /**
-     * @brief Provide Thermal Relaxation (TR) channel in Kraus representation.
-     *        Two cases: T1 <= T2 <= 2T1, use a Choi matrix, then transferred into Kaus
-     *                   T2 < T1, then Kraus operators are I, Z, and reset (i.e., |0><0|)
-     *                   T2 > 2T1, then set T2 = 2T1 like in Qiskit
-     *                   TODO: Support non-zero excited_state_population if necessary (i.e., when temperature is not absolute zero)
+     * @brief Construct the zero-temperature thermal relaxation superoperator.
+     *        As before, the effective T2 is capped at 2*T1.
      *
      * @param gate_time time duration of operating a gate
      * @param T1
@@ -557,16 +549,15 @@ namespace NWQSim
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addTRErr1Q(double gate_time, double T1, double T2,
+    inline void addTRErr1Q(double gate_time, double T1, double T2,
                     std::complex<double> ideal_gate[2][2],
                     std::complex<double> sp[4][4],
                     bool add_to_gate = true)
     {
 
-        if (T1 <= 0.0 || T2 <= 0.0 || gate_time < 0.0)
-        {
-            throw std::invalid_argument("T1 or T2 should be positive. Gate time should be non-negative.");
-        }
+        state_checks::duration(gate_time);
+        state_checks::relaxation_time(T1);
+        state_checks::relaxation_time(T2);
 
         // Compute super operator of ideal gate
         std::complex<double> ideal_gate_conj[2][2] = {}; // conjugate of ideal gate
@@ -601,100 +592,31 @@ namespace NWQSim
             }
             return;
         }
-        // Check effectiveness of T1 and T2
-        double eff_T2 = 0.0; // effective T1
-        if (T2 > 2 * T1)
-        {
-            eff_T2 = 2 * T1;
-        }
-        else
-        {
-            eff_T2 = T2;
-        }
-        // Compute parameters
-        double p_rate1;
-        double p_rate2;
-        double p_reset;
-        if (std::isinf(T1))
-        {
-            p_rate1 = 1;
-            p_reset = 0;
-        }
-        else
-        {
-            p_rate1 = std::exp(-1 * gate_time / T1);
-            p_reset = 1 - p_rate1;
-        }
-        if (std::isinf(eff_T2))
-        {
-            p_rate2 = 1;
-        }
-        else
-        {
-            p_rate2 = std::exp(-1 * gate_time / eff_T2);
-        }
-        double sq_preset = std::sqrt(p_reset);
-        if (T1 <= eff_T2)
-        { // T1 <= T2
-            // // Construct Choi matrix
-            // std::complex<double> tr_choi[4][4] = {
-            //     {{1,0}, {0,0}, {0,0}, {p_rate2, 0}},
-            //     {{0,0}, {0,0}, {0,0}, {0, 0}},
-            //     {{0,0}, {0,0}, {p_reset,0}, {0, 0}},
-            //     {{p_rate2,0}, {0,0}, {0,0}, {1-p_reset, 0}},
-            // };
-            // Make it superoperator by column reshuffle
-            std::complex<double> noise_sp[4][4] = {
-                {{1, 0}, {0, 0}, {0, 0}, {p_reset, 0}},
-                {{0, 0}, {p_rate2, 0}, {0, 0}, {0, 0}},
-                {{0, 0}, {0, 0}, {p_rate2, 0}, {0, 0}},
-                {{0, 0}, {0, 0}, {0, 0}, {1 - p_reset, 0}},
-            };
-            // compute final superoperator
-            if (add_to_gate)
-            {
-                dotProd(noise_sp[0], ideal_gate_sp[0], sp[0], 4); // dot product the noise superoperator and ideal-gate superoperator
-            }
-            else
-            { // if just need superoperator of noise
-                std::copy(&noise_sp[0][0], &noise_sp[0][0] + 16, &sp[0][0]);
-            }
-        }
-        else
-        { // T1 > T2
-            std::complex<double> chnnl_ops[3][2][2] = {};
-            double p_z = 0.5 * (1 - p_reset) * (1 - p_rate2 / p_rate1);
-            double p_iden = 1 - p_z - p_reset;
-            double sq_pz = std::sqrt(p_z);
-            double sq_piden = std::sqrt(p_iden);
+        const double p_rate1 = std::exp(-gate_time / T1);
+        const double p_rate2 = std::exp(-gate_time / std::min(T2, 2 * T1));
 
-            chnnl_ops[0][0][0] = sq_piden;
-            chnnl_ops[0][1][1] = sq_piden;
-            // \sqrt(p_z)Z
-            chnnl_ops[1][0][0] = sq_pz;
-            chnnl_ops[1][1][1] = -1.0 * sq_pz;
-            // \sqrt(p_reset) |0><0|
-            chnnl_ops[2][0][0] = sq_preset;
+        // For T2 < T1 the old Kraus weights used p_rate2 / p_rate1.
+        // A long but finite delay can underflow both exponentials to zero,
+        // turning a complete relaxation to |0> into 0/0 and a NaN state.
+        // The I and Z weights are (p_rate1 +/- p_rate2) / 2. Their sum
+        // and difference give the population and coherence factors below.
+        // This direct channel also covers T1 <= T2 without a separate path.
+        std::complex<double> noise_sp[4][4] = {};
+        noise_sp[0][0] = 1.0;
+        noise_sp[0][3] = 1.0 - p_rate1;
+        noise_sp[1][1] = noise_sp[2][2] = p_rate2;
+        noise_sp[3][3] = p_rate1;
 
-            // Transfer to a Superoperator of noise
-            std::complex<double> noise_sp[4][4] = {}; // pure Superoperator without ideal gate
-            kr2sp1Q(chnnl_ops, noise_sp, 3);
-            noise_sp[0][3] = p_reset;
-            // compute final superoperator
-            if (add_to_gate)
-            {
-                dotProd(noise_sp[0], ideal_gate_sp[0], sp[0], 4); // dot product the noise superoperator and ideal-gate superoperator
-            }
-            else
-            { // if just need superoperator of noise
-                std::copy(&noise_sp[0][0], &noise_sp[0][0] + 16, &sp[0][0]);
-            }
-        }
+        if (add_to_gate)
+            dotProd(noise_sp[0], ideal_gate_sp[0], sp[0], 4);
+        else
+            for (int i = 0; i < 4; ++i)
+                std::copy_n(noise_sp[i], 4, sp[i]);
     }
 
     // The 2-qubit version of previous function.
     // Essentially the Kronecker product of two 1-qubit thermal relaxation noise superoperator.
-    void addTRErr2Q(double gate_time_1, double T1_1, double T2_1,
+    inline void addTRErr2Q(double gate_time_1, double T1_1, double T2_1,
                     double gate_time_2, double T1_2, double T2_2,
                     std::complex<double> ideal_gate[4][4],
                     std::complex<double> sp[16][16],
@@ -740,7 +662,7 @@ namespace NWQSim
      * @param sp  where superoperator is saved, either the noise superoperator itself, or combining with the ideal gate
      * @param add_to_gate if true, then sp will be saved by a superoperator for the noisy gate; if false, then only noise superoperator will be saved to sp.
      */
-    void addAmpPhaseErr1Q(double amp_decay_prob, double phase_decay_prob,
+    inline void addAmpPhaseErr1Q(double amp_decay_prob, double phase_decay_prob,
                           std::complex<double> ideal_gate[2][2],
                           std::complex<double> sp[4][4],
                           bool add_to_gate = true)
@@ -804,7 +726,7 @@ namespace NWQSim
 
     // The 2-qubit version of previous function.
     // Essentially the Kronecker product of two 1-qubit amplitude and phase damping noise superoperator.
-    void addAmpPhaseErr2Q(double amp_decay_prob_1, double phase_decay_prob_1,
+    inline void addAmpPhaseErr2Q(double amp_decay_prob_1, double phase_decay_prob_1,
                           double amp_decay_prob_2, double phase_decay_prob_2,
                           std::complex<double> ideal_gate[4][4],
                           std::complex<double> sp[16][16],
@@ -849,20 +771,17 @@ namespace NWQSim
      * @param T1 T1, not used by default
      * @param T2 T2, not used by default
      */
-    void addMeaErr1Q(double p_1g0, double p_0g1, std::complex<double> sp[4][4],
+    inline void addMeaErr1Q(double p_1g0, double p_0g1, std::complex<double> sp[4][4],
                      double rd_len = 0.0, double T1 = INFINITY, double T2 = INFINITY)
     {
 
-        if (p_0g1 < 0.0 || p_0g1 > 1.0 || p_1g0 < 0.0 || p_1g0 > 1.0)
-        {
-            throw std::invalid_argument("Bit-flip probability should between 0 to 1.");
-        }
-        if (rd_len < 0.0 || T1 < 0.0 || T2 < 0.0)
-        {
-            throw std::invalid_argument("Time parameter(s) should be non-negative.");
-        }
+        state_checks::readout_probability(p_0g1);
+        state_checks::readout_probability(p_1g0);
+        state_checks::duration(rd_len);
+        state_checks::relaxation_time(T1);
+        state_checks::relaxation_time(T2);
         // If no error
-        if (p_0g1 == 0.0 && p_1g0 == 0.0)
+        if (p_0g1 == 0.0 && p_1g0 == 0.0 && rd_len == 0.0)
         { // identity
             for (int i = 0; i < 4; i++)
             {
@@ -908,8 +827,11 @@ namespace NWQSim
 
             addTRErr1Q(rd_len, T1, T2, ideal_gate, tr_sp, false);
 
-            // compute final superoperator
-            dotProd(sp[0], tr_sp[0], sp[0], 4); // dot product the noise superoperator and ideal-gate superoperator
+            // Relaxation precedes readout. dotProd overwrites its output as it goes.
+            std::complex<double> combined[4][4];
+            dotProd(sp[0], tr_sp[0], combined[0], 4);
+            for (int i = 0; i < 4; ++i)
+                std::copy_n(combined[i], 4, sp[i]);
         }
     }
 };

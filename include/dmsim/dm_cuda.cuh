@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/dm_reset.hpp"
+#include "../private/dm_gpu_state.cuh"
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
@@ -38,13 +40,11 @@ namespace NWQSim
     // Simulation kernel runtime
     class DM_CUDA;
     __global__ void dm_simulation_kernel_cuda(DM_CUDA *dm_gpu, IdxType n_gates, IdxType n_qubits, bool tensor_core);
-    __global__ void fidelity_kernel(DM_CUDA *dm_gpu,
-                                    ValType *sv_real,
-                                    ValType *sv_imag,
-                                    ValType *result);
 
     class DM_CUDA : public QuantumState
     {
+        std::unique_ptr<NoiseModel> active_noise;
+
     public:
         DM_CUDA(IdxType _n_qubits) : QuantumState(SimType::DM)
         {
@@ -108,106 +108,70 @@ namespace NWQSim
 
         void reset_state() override
         {
+            active_noise.reset();
             // Reset CPU input & output
             memset(dm_real_cpu, 0, dm_size);
             memset(dm_imag_cpu, 0, dm_size);
             // State Vector initial state [0..0] = 1
             dm_real_cpu[0] = 1.;
             // GPU side initialization
-            cudaSafeCall(cudaMemcpy(dm_real, dm_real_cpu,
-                                    dm_size, cudaMemcpyHostToDevice));
-            cudaSafeCall(cudaMemcpy(dm_imag, dm_imag_cpu,
-                                    dm_size, cudaMemcpyHostToDevice));
-            cudaSafeCall(cudaMemset(m_real, 0, dm_size + sizeof(ValType)));
-            cudaSafeCall(cudaMemset(m_imag, 0, dm_size + sizeof(ValType)));
+            gpu_state::upload(dm_real, dm_real_cpu, dm_size);
+            gpu_state::upload(dm_imag, dm_imag_cpu, dm_size);
+            gpu_state::check(cudaMemset(m_real, 0, dm_size + sizeof(ValType)));
+            gpu_state::check(cudaMemset(m_imag, 0, dm_size + sizeof(ValType)));
         }
 
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
         }
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
+            active_noise.reset();
+            if (format == "dm")
             {
-                if (format == "dm")
-                {
-                    instream.read((char *)dm_real_cpu, dm_size);
-                    instream.read((char *)dm_imag_cpu, dm_size);
-                    cudaSafeCall(cudaMemcpy(dm_real, dm_real_cpu,
-                                            dm_size, cudaMemcpyHostToDevice));
-                    cudaSafeCall(cudaMemcpy(dm_imag, dm_imag_cpu,
-                                            dm_size, cudaMemcpyHostToDevice));
-                    instream.close();
-                }
-                else
-                {
-                    IdxType sv_dim = 1 << n_qubits;
-                    IdxType sv_mem = sv_dim * sizeof(ValType);
-                    ValType *sv_real, *sv_imag, *sv_real_cpu, *sv_imag_cpu;
-                    SAFE_ALOC_GPU(sv_real, sv_mem);
-                    SAFE_ALOC_GPU(sv_imag, sv_mem);
-                    sv_real_cpu = new ValType[sv_dim];
-                    sv_imag_cpu = new ValType[sv_dim];
-                    instream.read((char *)sv_real_cpu, sv_mem);
-                    instream.read((char *)sv_imag_cpu, sv_mem);
-                    cudaSafeCall(cudaMemcpy(sv_real, sv_real_cpu,
-                                            sv_mem, cudaMemcpyHostToDevice));
-                    cudaSafeCall(cudaMemcpy(sv_imag, sv_imag_cpu,
-                                            sv_mem, cudaMemcpyHostToDevice));
-                    delete[] sv_real_cpu;
-                    delete[] sv_imag_cpu;
-                    int numBlocksPerSm;
-                    int smem_size = 0;
-                    cudaSafeCall(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocksPerSm,
-                                                                               fidelity_kernel, THREADS_CTA_CUDA, smem_size));
-
-                    dim3 gridDim(1, 1, 1);
-
-                    cudaDeviceProp deviceProp;
-                    cudaSafeCall(cudaGetDeviceProperties(&deviceProp, 0));
-                    gridDim.x = numBlocksPerSm * deviceProp.multiProcessorCount;
-                    void *args[] = {&dm_real, &dm_imag, &sv_real, &sv_imag, &sv_real, &sv_imag, &sv_dim, &sv_dim};
-                    cudaLaunchCooperativeKernel((void *)outerProduct, gridDim,
-                                                THREADS_CTA_CUDA, args, smem_size);
-                    cudaDeviceSynchronize();
-                    cudaSafeCall(cudaMemcpy(dm_real_cpu, dm_real,
-                                            dm_size, cudaMemcpyDeviceToHost));
-                    cudaSafeCall(cudaMemcpy(dm_imag_cpu, dm_imag,
-                                            dm_size, cudaMemcpyDeviceToHost));
-                    SAFE_FREE_GPU(sv_real);
-                    SAFE_FREE_GPU(sv_imag);
-                }
+                state_io::read(fpath, dm_real_cpu, dm_imag_cpu, dm_size);
+                gpu_state::upload(dm_real, dm_real_cpu, dm_size);
+                gpu_state::upload(dm_imag, dm_imag_cpu, dm_size);
             }
+            else if (format == "sv")
+            {
+                // Reuse the host and measurement buffers. Only psi crosses the bus.
+                const IdxType bytes = (IdxType{1} << n_qubits) * sizeof(ValType);
+                state_io::read_vector(fpath, dm_real_cpu, dm_imag_cpu, bytes);
+                gpu_state::upload(m_real, dm_real_cpu, bytes);
+                gpu_state::upload(m_imag, dm_imag_cpu, bytes);
+                gpu_state::from_vector(dm_real, dm_imag, m_real, m_imag, n_qubits, 0, dim);
+            }
+            else
+                throw std::invalid_argument("DM-Sim requires an initial state in sv or dm format");
         }
-        virtual void dump_res_state(std::string outpath) override
+
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                cudaSafeCall(cudaMemcpy(dm_real_cpu, dm_real,
-                                        dm_size, cudaMemcpyDeviceToHost));
-                cudaSafeCall(cudaMemcpy(dm_imag_cpu, dm_imag,
-                                        dm_size, cudaMemcpyDeviceToHost));
-                outstream.write((char *)dm_real_cpu, sizeof(ValType) * dim);
-                outstream.write((char *)dm_imag_cpu, sizeof(ValType) * dim);
-                outstream.close();
-            }
-        };
+            gpu_state::download(dm_real_cpu, dm_real, dm_size);
+            gpu_state::download(dm_imag_cpu, dm_imag, dm_size);
+            state_io::write(outpath, dm_real_cpu, dm_imag_cpu, dm_size);
+        }
+
+        ValType fidelity(std::shared_ptr<QuantumState> other) override
+        {
+            return gpu_state::local_fidelity(dm_real, dm_imag, other->get_real(), other->get_imag(),
+                                             n_qubits, 0, dim, m_real).checked();
+        }
+
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
 
             IdxType n_measures = prepare_measure(circuit->get_gates());
 
-            std::vector<DMGate> cpu_vec = fuse_circuit_dm(circuit);
+            std::vector<DMGate> cpu_vec = fuse_circuit_dm(circuit, active_noise);
 
             assert(circuit->num_qubits() == n_qubits);
 
-            // Copy the circuit to GPU
+            if (cpu_vec.empty())
+                return;
             copy_gates_to_gpu(cpu_vec);
 
             IdxType n_gates = cpu_vec.size();
@@ -215,14 +179,12 @@ namespace NWQSim
             bool is_tc = false;
 
 #ifdef FP64_TC_AVAILABLE
-            is_tc = Config::ENABLE_TENSOR_CORE;
+            // Each accelerated C4 tile reads 8 groups of 16 entries without a tail check.
+            is_tc = Config::ENABLE_TENSOR_CORE && dim >= 8 * 16;
 #endif
 
-            DM_CUDA *dm_gpu;
-            SAFE_ALOC_GPU(dm_gpu, sizeof(DM_CUDA));
-            // Copy the simulator instance to GPU
-            cudaSafeCall(cudaMemcpy(dm_gpu, this,
-                                    sizeof(DM_CUDA), cudaMemcpyHostToDevice));
+            auto device_state = gpu_state::device_copy(this, sizeof(*this));
+            auto *dm_gpu = device_state.get();
 
             double sim_time;
             gpu_timer sim_timer;
@@ -234,7 +196,7 @@ namespace NWQSim
 
             dim3 gridDim(1, 1, 1);
             cudaDeviceProp deviceProp;
-            cudaSafeCall(cudaGetDeviceProperties(&deviceProp, 0));
+            gpu_state::check(cudaGetDeviceProperties(&deviceProp, 0));
             // 8*16 is per warp shared-memory usage for C4 TC, with real and imag
             unsigned smem_size;
             if (is_tc)
@@ -242,35 +204,37 @@ namespace NWQSim
             else
                 smem_size = 0;
             int numBlocksPerSm;
-            cudaSafeCall(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocksPerSm,
-                                                                       dm_simulation_kernel_cuda, THREADS_CTA_CUDA, smem_size));
+            gpu_state::check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &numBlocksPerSm, dm_simulation_kernel_cuda, THREADS_CTA_CUDA, smem_size));
             gridDim.x = numBlocksPerSm * deviceProp.multiProcessorCount;
             void *args[] = {&dm_gpu, &n_gates, &n_qubits, &is_tc};
-            cudaSafeCall(cudaDeviceSynchronize());
+            gpu_state::check(cudaDeviceSynchronize());
 
             sim_timer.start_timer();
 
-            cudaLaunchCooperativeKernel((void *)dm_simulation_kernel_cuda, gridDim,
-                                        THREADS_CTA_CUDA, args, smem_size);
-            cudaSafeCall(cudaDeviceSynchronize());
+            gpu_state::check(cudaLaunchCooperativeKernel(
+                (void *)dm_simulation_kernel_cuda, gridDim, THREADS_CTA_CUDA, args, smem_size));
+            gpu_state::check(cudaDeviceSynchronize());
 
             sim_timer.stop_timer();
             sim_time = sim_timer.measure();
 
             // Copy the results back to CPU
-            cudaSafeCall(cudaMemcpy(results, results_gpu, n_measures * sizeof(IdxType), cudaMemcpyDeviceToHost));
+            if (n_measures > 0)
+                gpu_state::download(results, results_gpu, n_measures * sizeof(IdxType));
             cudaCheckError();
 
             if (Config::PRINT_SIM_TRACE)
             {
                 printf("\n============== DM-Sim ===============\n");
                 printf("n_qubits:%lld, n_gates:%lld, sim_gates:%lld, ngpus:%d, TensorCore: %s, comp:%.3lf ms, comm:%.3lf ms, sim:%.3lf ms, mem:%.3lf MB, mem_per_gpu:%.3lf MB\n",
-                       n_qubits, origional_gates, n_gates, 1, (Config::ENABLE_TENSOR_CORE ? "Enabled" : "Disabled"), sim_time, 0.,
+                       n_qubits, origional_gates, n_gates, 1, (is_tc ? "Enabled" : "Disabled"), sim_time, 0.,
                        sim_time, gpu_mem / 1024 / 1024, gpu_mem / 1024 / 1024);
                 printf("=====================================\n");
             }
-            SAFE_FREE_GPU(dm_gpu);
         }
+
+        ReadoutContext readout_context() override { return {active_noise.get(), rng}; }
 
         IdxType *get_results() override
         {
@@ -306,10 +270,9 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            cudaSafeCall(cudaMemcpy(dm_real_cpu, dm_real, dm_size, cudaMemcpyDeviceToHost));
-            cudaSafeCall(cudaMemcpy(dm_imag_cpu, dm_imag, dm_size, cudaMemcpyDeviceToHost));
-
-            IdxType num = ((IdxType)1 << n_qubits);
+            const IdxType num = IdxType{1} << n_qubits;
+            gpu_state::download_diagonal(dm_real, dm_imag, m_real, m_imag, dm_real_cpu, dm_imag_cpu,
+                                         num, 0, num);
             printf("----- DMSim ------\n");
             for (IdxType i = 0; i < num; i++)
             {
@@ -363,7 +326,7 @@ namespace NWQSim
             // Allocate memory on GPU
             SAFE_FREE_GPU(gates_gpu);
             SAFE_ALOC_GPU(gates_gpu, vec_size);
-            cudaSafeCall(cudaMemcpy(gates_gpu, cpu_vec.data(), vec_size, cudaMemcpyHostToDevice));
+            gpu_state::upload(gates_gpu, cpu_vec.data(), vec_size);
         }
 
         IdxType prepare_measure(std::vector<Gate> gates)
@@ -378,6 +341,9 @@ namespace NWQSim
                     n_slots += g.repetition;
             }
 
+            if (n_slots == 0)
+                return 0;
+
             // Prepare randoms and results memory
             SAFE_FREE_HOST_CUDA(results);
             SAFE_ALOC_HOST_CUDA(results, sizeof(IdxType) * n_slots);
@@ -385,7 +351,7 @@ namespace NWQSim
 
             SAFE_FREE_GPU(results_gpu);
             SAFE_ALOC_GPU(results_gpu, sizeof(IdxType) * n_slots);
-            cudaSafeCall(cudaMemset(results_gpu, 0, sizeof(IdxType) * n_slots));
+            gpu_state::check(cudaMemset(results_gpu, 0, sizeof(IdxType) * n_slots));
 
             SAFE_FREE_HOST_CUDA(randoms);
             SAFE_ALOC_HOST_CUDA(randoms, sizeof(ValType) * n_slots);
@@ -394,8 +360,7 @@ namespace NWQSim
 
             SAFE_FREE_GPU(randoms_gpu);
             SAFE_ALOC_GPU(randoms_gpu, sizeof(ValType) * n_slots);
-            cudaSafeCall(cudaMemcpy(randoms_gpu, randoms,
-                                    sizeof(ValType) * n_slots, cudaMemcpyHostToDevice));
+            gpu_state::upload(randoms_gpu, randoms, sizeof(ValType) * n_slots);
 
             return n_slots;
         }
@@ -812,42 +777,23 @@ namespace NWQSim
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
 
-            IdxType mask = ((IdxType)1 << qubit);
-
-            for (IdxType i = tid; i < ((IdxType)1 << (n_qubits)); i += blockDim.x * gridDim.x)
-            {
-                const ValType val = LOCAL_G_CUDA(dm_real, (i << (n_qubits)) + i);
-                if ((i & mask) == 0)
-                    m_real[i] = 0;
-                else
-                    m_real[i] = abs(val);
-            }
-            grid.sync();
-            for (IdxType k = ((IdxType)1 << (n_qubits - 1)); k > 0; k >>= 1)
-            {
-                for (IdxType i = tid; i < k; i += blockDim.x * gridDim.x)
-                    m_real[i] += m_real[i + k];
-                grid.sync();
-            }
-            ValType prob_of_one = m_real[0];
-            grid.sync();
-            ValType rand = randoms_gpu[cur_index];
+            const IdxType mask = IdxType{1} << qubit;
+            const IdxType stride = blockDim.x * gridDim.x;
+            const IdxType n = IdxType{1} << n_qubits;
+            for (IdxType i = tid; i < n; i += stride)
+                m_real[i] = abs(dm_real[(i << n_qubits) + i]);
+            measurement::reduce_pair(grid, m_real, n, mask, tid, stride);
+            const double p0 = m_real[0], p1 = m_real[mask];
+            const double rand = randoms_gpu[cur_index];
+            const bool one = p1 > 0 && (p0 == 0 || rand * (p0 + p1) < p1);
             if (tid == 0)
             {
-                if (rand <= prob_of_one)
-                {
-                    gm_real[15] = 1.0 / prob_of_one;
-                }
-                else
-                {
-                    gm_real[0] = 1.0 / (1.0 - prob_of_one);
-                }
+                gm_real[one ? 15 : 0] = 1.0 / (one ? p1 : p0);
+                results_gpu[cur_index] = one;
             }
-            BARR_CUDA;
+            grid.sync();
             C2_GATE(gm_real, gm_imag, qubit, qubit + n_qubits);
-            BARR_CUDA;
-            if (tid == 0)
-                results_gpu[cur_index] = (rand <= prob_of_one ? 1 : 0);
+            grid.sync();
         }
 
         __device__ __inline__ void MA_GATE(const IdxType repetition, const IdxType cur_index)
@@ -911,121 +857,13 @@ namespace NWQSim
         {
             grid_group grid = this_grid();
             const IdxType tid = blockDim.x * blockIdx.x + threadIdx.x;
-            const IdxType per_pe_work_dm = (dim);
-
-            IdxType mask = ((IdxType)1 << qubit);
-            mask = (mask << n_qubits) + mask;
-
-            for (IdxType i = tid; i < per_pe_work_dm; i += blockDim.x * gridDim.x)
-            {
-                if ((i & mask) == 0)
-                {
-                    IdxType dual_i = i ^ mask;
-                    dm_real[i] += dm_real[dual_i];
-                    dm_imag[i] += dm_imag[dual_i];
-                }
-                else
-                {
-                    dm_real[i] = 0;
-                    dm_imag[i] = 0;
-                }
-            }
+            const IdxType stride = blockDim.x * gridDim.x;
+            for (IdxType i = tid; i < dim / 4; i += stride)
+                reset_block(dm_real, dm_imag, i, qubit, n_qubits);
             BARR_CUDA;
         }
 
-        virtual ValType fidelity(std::shared_ptr<QuantumState> other) override
-        {
-            ValType *result_cu;
-            ValType result;
-            int numBlocksPerSm;
-            int smem_size = 0;
-            cudaSafeCall(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocksPerSm,
-                                                                       fidelity_kernel, THREADS_CTA_CUDA, smem_size));
-
-            dim3 gridDim(1, 1, 1);
-
-            cudaDeviceProp deviceProp;
-            cudaSafeCall(cudaGetDeviceProperties(&deviceProp, 0));
-            gridDim.x = numBlocksPerSm * deviceProp.multiProcessorCount;
-
-            DM_CUDA *dm_gpu;
-            SAFE_ALOC_GPU(dm_gpu, sizeof(DM_CUDA));
-            SAFE_ALOC_GPU(result_cu, sizeof(ValType));
-            // Copy the simulator instance to GPU
-            cudaSafeCall(cudaMemcpy(dm_gpu, this,
-                                    sizeof(DM_CUDA), cudaMemcpyHostToDevice));
-            ValType *sv_real = other->get_real();
-            ValType *sv_imag = other->get_imag();
-            void *args[] = {&dm_gpu, &sv_real, &sv_imag, &result_cu};
-            cudaLaunchCooperativeKernel((void *)fidelity_kernel, gridDim,
-                                        THREADS_CTA_CUDA, args, smem_size);
-            cudaSafeCall(cudaDeviceSynchronize());
-            cudaSafeCall(cudaMemcpy(&result, result_cu, sizeof(ValType), cudaMemcpyDeviceToHost));
-            cudaSafeCall(cudaFree(result_cu));
-            cudaSafeCall(cudaFree(dm_gpu));
-            return result;
-        };
-        __device__ void fidelity_device(ValType *sv_real,
-                                        ValType *sv_imag,
-                                        ValType *result)
-        {
-            const IdxType tid = threadIdx.x + blockIdx.x * blockDim.x;
-            grid_group grid = this_grid();
-            IdxType vector_dim = (IdxType)1 << n_qubits;
-            ValType local_real = 0;
-            if (tid < dim)
-            {
-                m_real[tid] = 0;
-                m_imag[tid] = 0;
-                for (size_t i = tid; i < dim; i += blockDim.x * gridDim.x)
-                {
-                    IdxType r = i >> n_qubits;
-                    IdxType s = i & (vector_dim - 1);
-                    ValType a = sv_real[s]; // ket
-                    ValType b = sv_imag[s];
-                    ValType c = dm_real[r * vector_dim + s];
-                    ValType d = dm_imag[r * vector_dim + s];
-                    ValType g = sv_real[r]; // bra
-                    ValType f = -sv_imag[r];
-                    ValType real_contrib = a * c * g - a * d * f - b * c * f - b * d * g;
-                    ValType imag_contrib = a * c * f + a * d * g + b * c * g - b * d * f;
-                    m_real[tid] += a * c * g - a * d * f - b * c * f - b * d * g;
-                    m_imag[tid] += a * c * f + a * d * g + b * c * g - b * d * f;
-                }
-            }
-
-            grid.sync();
-            IdxType gridlog2 = 63 - __clz(blockDim.x * gridDim.x);
-            if (blockDim.x * gridDim.x > ((IdxType)1 << gridlog2))
-            {
-                gridlog2 += 1;
-            }
-
-            IdxType reduce_lim = min((1ll << gridlog2), dim);
-            for (IdxType k = reduce_lim >> 1; k > 0; k >>= 1)
-            {
-                if (tid < k)
-                {
-                    m_real[tid] += m_real[tid + k];
-                    m_imag[tid] += m_imag[tid + k];
-                }
-                grid.sync();
-            }
-            if (tid == 0)
-            {
-                assert(abs(m_imag[tid]) <= 1e-10);
-                *result = m_real[tid];
-            }
-        }
     };
-
-    __global__ void fidelity_kernel(DM_CUDA *dm_gpu,
-                                    ValType *sv_real,
-                                    ValType *sv_imag,
-                                    ValType *result)
-    {
-        dm_gpu->fidelity_device(sv_real, sv_imag, result);
-    }
 
     __global__ void dm_simulation_kernel_cuda(DM_CUDA *dm_gpu, IdxType n_gates, IdxType n_qubits, bool tensor_core)
     {

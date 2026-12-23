@@ -27,13 +27,16 @@ namespace NWQSim
             gateMatrixFunctions[op] = func;
         }
 
-        std::vector<SVGate> getSVGates(const std::vector<Gate> &gates)
+        std::vector<SVGate> getSVGates(const std::vector<Gate> &gates, bool *split_reset = nullptr)
         {
             std::vector<SVGate> sim_sv_gates;
 
             for (const auto &g : gates)
             {
-                auto it = gateMatrixFunctions.find(g.op_name);
+                // Noise settings affect only DM evolution. An ideal delay is an identity.
+                if (g.op_name == OP::MOD_NOISE)
+                    continue;
+                auto it = gateMatrixFunctions.find(g.op_name == OP::DELAY ? OP::ID : g.op_name);
 
                 SVGate sv_gate(g.op_name, g.qubit, g.ctrl, g.data);
 
@@ -45,10 +48,16 @@ namespace NWQSim
                 {
                     sv_gate.qubit = g.repetition;
                 }
-                else if (!(g.op_name == OP::M || g.op_name == OP::RESET || g.op_name == OP::EXPECT || g.op_name == OP::MOD_NOISE))
+                else if (g.op_name == OP::RESET && split_reset)
                 {
-                    safe_print("%s\n", g.op_name);
-                    throw std::runtime_error("Invalid gate operation");
+                    // Direct SV execution needs a measurement boundary here.
+                    // The ideal DM factory consumes RESET as a channel instead.
+                    *split_reset = true;
+                    return {};
+                }
+                else if (!(g.op_name == OP::M || g.op_name == OP::RESET || g.op_name == OP::EXPECT))
+                {
+                    throw std::invalid_argument("Unsupported statevector operation: " + std::string(OP_NAMES[g.op_name]));
                 }
 
                 sim_sv_gates.push_back(sv_gate);
@@ -63,6 +72,19 @@ namespace NWQSim
         GateFactory(const GateFactory &) = delete;
         GateFactory &operator=(const GateFactory &) = delete;
     };
+
+    // Qiskit's ECR(a,b) is (IX - XY)/sqrt(2) in |b a> order.
+    // C2 indexes |a b>, so conjugate by SWAP (exchange rows and columns 1,2).
+    // Keep the operand order for the directed calibration key.
+    // https://quantum.cloud.ibm.com/docs/en/api/qiskit/qiskit.circuit.library.ECRGate
+    inline constexpr ValType ecr_real[16] = {0, 0, S2I, 0,
+                                             0, 0, 0, S2I,
+                                             S2I, 0, 0, 0,
+                                             0, S2I, 0, 0};
+    inline constexpr ValType ecr_imag[16] = {0, 0, 0, S2I,
+                                             0, 0, S2I, 0,
+                                             0, -S2I, 0, 0,
+                                             -S2I, 0, 0, 0};
 
     inline void registerGates()
     {
@@ -258,16 +280,8 @@ namespace NWQSim
             OP::ECR,
             [](const Gate &g, ValType *gm_real, ValType *gm_imag)
             {
-                ValType real[16] = {0, S2I, 0, 0,
-                                    S2I, 0, 0, 0,
-                                    0, 0, 0, S2I,
-                                    0, 0, S2I, 0};
-                ValType imag[16] = {0, 0, 0, S2I,
-                                    0, 0, -S2I, 0,
-                                    0, S2I, 0, 0,
-                                    -S2I, 0, 0, 0};
-                memcpy(gm_real, real, 16 * sizeof(ValType));
-                memcpy(gm_imag, imag, 16 * sizeof(ValType));
+                memcpy(gm_real, ecr_real, sizeof(ecr_real));
+                memcpy(gm_imag, ecr_imag, sizeof(ecr_imag));
                 return OP::C2;
             });
         GateFactory::getInstance().registerGate(

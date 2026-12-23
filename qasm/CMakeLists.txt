@@ -12,7 +12,9 @@ endif()
 # Link against MPI if available
 if(MPI_FOUND)
     target_link_libraries(nwq_qasm PUBLIC MPI::MPI_C)
-    target_compile_definitions(nwq_qasm PUBLIC MPI_ENABLED)
+    # This C++ frontend calls the MPI C API. Some MPI-2 headers also pull
+    # in obsolete C++ bindings whose symbols are absent from MPI::MPI_C.
+    target_compile_definitions(nwq_qasm PRIVATE MPI_ENABLED OMPI_SKIP_MPICXX MPICH_SKIP_MPICXX)
 endif()
 
 # If CUDA Toolkit is available, set the CUDA standard and definitions

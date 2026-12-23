@@ -1,12 +1,15 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "parser_util.hpp"
@@ -15,7 +18,9 @@
 
 #include "nwq_util.hpp"
 #include "state.hpp"
+#include "private/gate_factory/dm_gate.hpp"
 #include "circuit.hpp"
+#include "reset_execution.hpp"
 
 using namespace std;
 using namespace NWQSim;
@@ -33,14 +38,19 @@ public:
     ~qasm_parser();
 
     void load_qasm_file(const std::string filename);
-    void load_qasm_string(const std::string qasm_string);
+    void load_qasm_string(std::string qasm_string);
     void load_qobj_file(const std::string filename);
     void load_qobj_string(const std::string qobj_string);
 
     void print_metrics();
     IdxType num_qubits();
+    bool has_mid_measurements() const { return multi_shot && !measure_all; }
 
-    map<string, IdxType> *execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format, IdxType repetition);
+    // Instruction addresses identify positions, including conditional bodies.
+    // Both runs use the same immutable parsed instructions.
+    using History = vector<pair<const qasm_gate *, IdxType>>;
+    map<string, IdxType> *execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
+                                  IdxType repetition, bool need_state = true, bool fidelity = false, History *history = nullptr);
 
 private:
     /* data */
@@ -49,31 +59,27 @@ private:
 
     map<string, defined_gate> list_defined_gates;
     vector<qasm_gate> *list_gates = NULL;
-    vector<qasm_gate> *list_conditional_gates = NULL;
-    vector<qasm_gate> list_buffered_measure;
+    uint64_t terminal_readout = 0;
 
     IdxType global_qubit_offset = 0;
 
     vector<token> cur_inst;
 
+    bool has_reset = false;
+    std::unique_ptr<std::mt19937> reset_rng;
+    History *record = nullptr;
+    bool check_reset_reference = false;
     bool multi_shot = false;
     bool measure_all = true;
     bool skip_if = false;
 
-    /* Lexer Object */
-    generator gen;
-    helper::symbol_replacer sr;
-
     /* QASM Loading Util */
     std::unique_ptr<std::istream> qasmStreamPtr;
     std::unique_ptr<std::istream> qobjStreamPtr;
-    string line;
-    stringstream ss;
 
     /* Helper Functions */
     void parse_qasm();
     void parse_qobj();
-    void load_instruction();
     void parse_gate_defination();
 
     void parse_gate(vector<token> &inst, vector<qasm_gate> *gates);
@@ -81,8 +87,10 @@ private:
     void parse_defined_gate(vector<token> &inst, vector<qasm_gate> *gates);
 
     void classify_measurements();
+    map<string, IdxType> *sample_readouts(const shared_ptr<QuantumState> &state, const string &path,
+                                          const string &format, IdxType shots);
 
-    void execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, qasm_gate gate);
+    void execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, const qasm_gate &gate);
     IdxType *sub_execute(shared_ptr<QuantumState> state, std::string init_path, std::string init_format, IdxType repetition);
 
     void dump_defined_gates();
@@ -94,23 +102,45 @@ void qasm_parser::parse_qasm()
 {
     if ((*qasmStreamPtr).fail())
         throw runtime_error("qasm is not well configured (failed read or failed load)!\n");
+    generator gen;
+    helper::symbol_replacer sr;
     sr.add_replace("pi", "pi", token::e_pi);
     sr.add_replace("sin", "sin", token::e_func);
     sr.add_replace("cos", "cos", token::e_func);
     list_gates = new vector<qasm_gate>;
-    list_conditional_gates = new vector<qasm_gate>;
-    while (!(*qasmStreamPtr).eof())
+    string line;
+    size_t line_number = 0;
+    bool in_gate = false;
+    while (getline(*qasmStreamPtr, line))
     {
-        load_instruction();
-        // dump_cur_inst();
-        if (cur_inst.size() > 0)
+        ++line_number;
+        transform(line.begin(), line.end(), line.begin(), [](unsigned char c) { return std::toupper(c); });
+        if (!gen.process(line))
+            throw runtime_error("Invalid QASM token on line " + std::to_string(line_number));
+        sr.process(gen);
+        for (size_t i = 0; i < gen.size(); ++i)
         {
-            if (cur_inst[INST_NAME].value == OPENQASM)
-            // parse OpenQASM version
+            // A semicolon (e_eof) ends a top-level instruction. Preserve
+            // semicolons inside a gate body for parse_gate_defination().
+            const auto type = gen[i].type;
+            if (type == token::e_eof && cur_inst.empty())
+                continue;
+            cur_inst.push_back(std::move(gen[i]));
+            if (type == token::e_lcrlbracket)
+                in_gate = true;
+            if (type == token::e_rcrlbracket)
+                in_gate = false;
+            else if (in_gate || type != token::e_eof)
+                continue;
+
+            if (cur_inst[INST_NAME].value == OPENQASM || cur_inst[INST_NAME].value == "INCLUDE")
             {
-                // cout << "Executing with OpenQASM " << cur_inst[INST_QASM_VERSION].value << endl;
+                // Standard gates are built in.
+                cur_inst.clear();
+                continue;
             }
-            else if (cur_inst[INST_NAME].value == QREG)
+
+            if (cur_inst[INST_NAME].value == QREG)
             // parse qubit registers
             {
                 qreg qreg;
@@ -159,7 +189,33 @@ void qasm_parser::parse_qasm()
             }
             else if (cur_inst[INST_NAME].value == MODIFY_NOISE)
             {
-                int qubit_start_index = cur_inst[1].value == "RESET" ? 3 : 4;
+                size_t qubit_start_index = 3;
+                ValType value = 0;
+                if (cur_inst.size() < 5)
+                    throw std::invalid_argument("MODIFY_NOISE requires an operation, parameter and target");
+                if (cur_inst[1].value != "RESET")
+                {
+                    // The lexer emits a leading sign separately. A fixed target
+                    // offset used to look up the number in -0.1 as a register.
+                    if (cur_inst[3].type == token::e_sub)
+                        throw std::invalid_argument("MODIFY_NOISE requires a nonnegative value for " + cur_inst[2].value);
+                    if (cur_inst[3].type == token::e_add)
+                        ++qubit_start_index;
+                    if (qubit_start_index + 2 >= cur_inst.size())
+                        throw std::invalid_argument("MODIFY_NOISE requires a value and a target");
+                    const auto &literal = cur_inst[qubit_start_index++].value;
+                    size_t used = 0;
+                    try
+                    {
+                        value = stod(literal, &used);
+                    }
+                    catch (const std::logic_error &)
+                    {
+                        throw std::invalid_argument("Invalid MODIFY_NOISE value " + literal);
+                    }
+                    if (used != literal.size() || std::isnan(value))
+                        throw std::invalid_argument("Invalid MODIFY_NOISE value " + literal);
+                }
 
                 auto qubits = get_qubits(cur_inst, qubit_start_index, cur_inst.size() - 1, list_qregs);
 
@@ -169,10 +225,7 @@ void qasm_parser::parse_qasm()
                     cur_gate.name = MODIFY_NOISE;
                     cur_gate.mod_type = cur_inst[1].value;
                     cur_gate.noise_name = cur_inst[2].value;
-                    if (cur_inst[1].value != "RESET")
-                    {
-                        cur_gate.noise_value = stod(cur_inst[3].value);
-                    }
+                    cur_gate.noise_value = value;
 
                     for (size_t j = 0; j < qubits.second.size(); j++)
                     {
@@ -189,8 +242,11 @@ void qasm_parser::parse_qasm()
             {
                 parse_gate(cur_inst, list_gates);
             }
+            cur_inst.clear();
         }
     }
+    if (!cur_inst.empty())
+        throw runtime_error(in_gate ? "Unterminated QASM gate definition" : "Missing semicolon in QASM input");
     classify_measurements();
     // dump_defined_gates();
     // dump_gates();
@@ -351,92 +407,20 @@ void qasm_parser::print_metrics()
 
 void qasm_parser::load_qasm_file(const std::string filename)
 {
-    qasmStreamPtr = std::make_unique<std::ifstream>(std::ifstream(filename));
+    qasmStreamPtr = std::make_unique<std::ifstream>(filename);
+    if (!*qasmStreamPtr)
+        throw runtime_error("Cannot open QASM file " + filename);
     parse_qasm();
 }
 
-void qasm_parser::load_qasm_string(const std::string qasm_string)
+void qasm_parser::load_qasm_string(std::string qasm_string)
 {
-    qasmStreamPtr = std::make_unique<std::istringstream>(std::istringstream(qasm_string));
+    // The string entry point also accepts an omitted final semicolon.
+    const auto last = qasm_string.find_last_not_of(" \t\r\n");
+    if (last != string::npos && qasm_string[last] != ';' && qasm_string[last] != '}')
+        qasm_string += "\n;";
+    qasmStreamPtr = std::make_unique<std::istringstream>(qasm_string);
     parse_qasm();
-}
-
-void qasm_parser::load_instruction()
-{
-    bool has_eof = false, has_lcurly = false, has_rcurly = false;
-
-    cur_inst.clear();
-
-    getline(*qasmStreamPtr, line);
-    transform(line.begin(), line.end(), line.begin(), ::toupper);
-
-    if (!gen.process(line))
-        return;
-
-    if (gen.size() > 0)
-    {
-        sr.process(gen);
-
-        for (size_t i = 0; i < gen.size(); i++)
-        {
-            cur_inst.push_back(gen[i]);
-
-            switch (gen[i].type)
-            {
-            case token::e_eof:
-                has_eof = true;
-                break;
-            case token::e_lcrlbracket:
-                has_lcurly = true;
-                break;
-            case token::e_rcrlbracket:
-                has_rcurly = true;
-                break;
-            default:
-                break;
-            }
-        }
-
-        ss.str(string());
-        if (has_rcurly || (has_eof && !has_lcurly))
-        {
-        }
-        else if (has_lcurly)
-        {
-            while (ss.str().find('}') == string::npos)
-            {
-                getline(*qasmStreamPtr, line);
-                ss << line;
-            }
-        }
-        else
-        {
-            while (ss.str().find(';') == string::npos)
-            {
-                getline(*qasmStreamPtr, line);
-                ss << line;
-            }
-            if (ss.str().find('{') != string::npos)
-            {
-                while (ss.str().find('}') == string::npos)
-                {
-                    getline(*qasmStreamPtr, line);
-                    ss << line;
-                }
-            }
-        }
-        line = ss.str();
-        transform(line.begin(), line.end(), line.begin(), ::toupper);
-        ss.str(string());
-
-        gen.process(line);
-        sr.process(gen);
-
-        for (size_t i = 0; i < gen.size(); i++)
-        {
-            cur_inst.push_back(gen[i]);
-        }
-    }
 }
 
 void qasm_parser::parse_qobj()
@@ -445,7 +429,6 @@ void qasm_parser::parse_qobj()
         throw runtime_error("qobj is not well configured (failed read or failed load)!\n");
     json qobj = json::parse(*qobjStreamPtr);
     list_gates = new vector<qasm_gate>;
-    list_conditional_gates = new vector<qasm_gate>;
 
     //================ QREG ==================
     for (auto qr : qobj["header"]["qreg_sizes"])
@@ -505,7 +488,9 @@ void qasm_parser::parse_qobj()
 
 void qasm_parser::load_qobj_file(const std::string filename)
 {
-    qobjStreamPtr = std::make_unique<std::ifstream>(std::ifstream(filename, ios::binary));
+    qobjStreamPtr = std::make_unique<std::ifstream>(filename, ios::binary);
+    if (!*qobjStreamPtr)
+        throw runtime_error("Cannot open Qobj file " + filename);
     parse_qobj();
 }
 
@@ -767,13 +752,13 @@ void print_gate(qasm_gate gate, bool indent = false)
 
 void qasm_parser::dump_gates()
 {
-    for (auto gate : *list_gates)
+    for (const auto &gate : *list_gates)
     {
         if (gate.name == IF)
         {
             cout << gate.name << " " << gate.creg_name << " == " << gate.if_creg_val << ":\n";
 
-            for (auto c_gate : *gate.conditional_inst)
+            for (const auto &c_gate : *gate.conditional_inst)
             {
                 print_gate(c_gate, true);
             }
@@ -795,11 +780,21 @@ void qasm_parser::classify_measurements()
     {
         if (it->name == MEASURE)
         {
-            it->final_measurements = final_measurements;
+            // A second calibrated readout of the same wire is a new event.
+            // Only the last can be folded into the terminal readout mask.
+            const auto wire = it->measured_qubit_index;
+            const bool repeated = Config::ENABLE_NOISE && wire >= 0 && wire < 64 &&
+                                  (terminal_readout & (uint64_t{1} << wire));
+            it->final_measurements = final_measurements && !repeated;
 
             // Measured classical registers are the output (don't measure all qubits)
             measure_all = false;
-            if (!final_measurements)
+            if (it->final_measurements)
+            {
+                if (it->measured_qubit_index >= 0 && it->measured_qubit_index < 64)
+                    terminal_readout |= uint64_t{1} << it->measured_qubit_index;
+            }
+            else
                 multi_shot = true; // If there are intermediate measurements, we need to run the circuit multiple times
         }
         else
@@ -807,58 +802,193 @@ void qasm_parser::classify_measurements()
             // A conditional measurement selects classical-register output
             // for every shot, including shots on which its branch is skipped.
             if (it->name == IF)
+            {
                 for (const auto &instruction : *it->conditional_inst)
+                {
                     if (instruction.name == MEASURE)
                         measure_all = false;
+                    if (instruction.name == "RESET")
+                        has_reset = true;
+                }
+            }
+            else if (it->name == "RESET")
+                has_reset = true;
             final_measurements = false;
         }
     }
 }
 
-map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format, IdxType repetition)
+map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
+                                           IdxType repetition, bool need_state, bool fidelity, History *history)
 {
+    if (repetition < 1)
+        throw std::invalid_argument("--shots must be positive");
+    record = nullptr;
+    check_reset_reference = false;
+    if (history)
+        history->clear();
+    if (has_reset)
+    {
+        reset_rng.reset();
+        if (multi_shot && state->sim_type == SimType::SV)
+        {
+            // Derive once from a copy of the backend's already synchronized
+            // generator (including set_seed). Leave all explicit draws intact.
+            auto source = state->reset_slice().rng;
+            std::seed_seq seed{0x52455345u, static_cast<unsigned>(source()), static_cast<unsigned>(source())};
+            reset_rng = std::make_unique<std::mt19937>(seed);
+        }
+        if (!multi_shot && state->sim_type == SimType::SV)
+        {
+            auto circuit = std::make_shared<Circuit>(num_qubits());
+            for (auto &entry : list_cregs)
+                entry.second.val = 0;
+            for (const auto &gate : *list_gates)
+                execute_gate(state, circuit, gate);
+            map<IdxType, IdxType> counts;
+            NWQSim::reset::ShotBranches(*state, *circuit, initpath, init_format, need_state, fidelity, counts).run(repetition);
+            return measure_all ? to_binary_dictionary(num_qubits(), counts) : convert_dictionary(counts, list_cregs);
+        }
+    }
     if (multi_shot && !measure_all)
     {
+        if (state->sim_type == SimType::DM && Config::ENABLE_NOISE && !need_state && !fidelity && !history)
+            if (auto *counts = sample_readouts(state, initpath, init_format, repetition))
+                return counts;
+
         // Mid-circuit measurements store their outcomes in the classical
         // registers, which change from shot to shot: convert every shot right
         // away (aggregating by final basis state first would lose them)
-        map<string, IdxType> *counts = new map<string, IdxType>;
+        auto counts = std::make_unique<map<string, IdxType>>();
         for (IdxType i = 0; i < repetition; i++)
         {
+            if (fidelity && i == repetition - 1)
+            {
+                record = history;
+                check_reset_reference = reset_rng != nullptr;
+            }
             IdxType *sub_result = sub_execute(state, initpath, init_format, 1);
             string key = convert_outcome(sub_result[0], list_cregs);
             if (key.size() > 0)
                 (*counts)[key] += 1;
         }
-        return counts;
+        return counts.release();
     }
 
-    IdxType *results;
+    map<IdxType, IdxType> result_dict;
     if (multi_shot)
     {
-        results = new IdxType[repetition];
         for (IdxType i = 0; i < repetition; i++)
         {
-            IdxType *sub_result = sub_execute(state, initpath, init_format, 1);
-            results[i] = sub_result[0];
+            check_reset_reference = fidelity && reset_rng && i == repetition - 1;
+            ++result_dict[sub_execute(state, initpath, init_format, 1)[0]];
         }
     }
     else
     {
-        results = sub_execute(state, initpath, init_format, repetition);
-    }
-    map<IdxType, IdxType> result_dict;
-    for (IdxType i = 0; i < repetition; i++)
-    {
-        if (result_dict.find(results[i]) != result_dict.end())
-            result_dict[results[i]] += 1;
-        else
-            result_dict.insert({results[i], 1});
+        const IdxType *results = sub_execute(state, initpath, init_format, repetition);
+        for (IdxType i = 0; i < repetition; i++)
+            ++result_dict[results[i]];
     }
     if (measure_all)
         return to_binary_dictionary(global_qubit_offset, result_dict);
     else
         return convert_dictionary(result_dict, list_cregs);
+}
+
+// Entered only for calibrated DM counts that would otherwise replay every shot.
+map<string, IdxType> *qasm_parser::sample_readouts(const shared_ptr<QuantumState> &state, const string &path,
+                                                   const string &format, IdxType shots)
+{
+    auto first = list_gates->cend();
+    while (first != list_gates->cbegin() && (first - 1)->name == MEASURE)
+        --first;
+    if (first == list_gates->cend() ||
+        any_of(list_gates->cbegin(), first, [](const qasm_gate &g) { return g.name == MEASURE || g.name == IF; }))
+        return nullptr;
+
+    // Precompute classical output positions in convert_outcome order, retaining
+    // every event even if a later write will overwrite the same classical bit.
+    string key;
+    map<string, size_t> ends;
+    for (const auto &[name, reg] : list_cregs)
+    {
+        if (!key.empty())
+            key += ' ';
+        key.append(reg.width, '0');
+        ends[name] = key.size();
+    }
+    struct Flip
+    {
+        double from_zero, from_one;
+    };
+    struct Event
+    {
+        IdxType mask;
+        size_t pos;
+        const Flip *flip;
+    };
+    vector<Event> events;
+    vector<Flip> flips(num_qubits());
+    IdxType seen = 0, repeated = 0;
+    for (auto it = first; it != list_gates->cend(); ++it)
+    {
+        const IdxType q = it->measured_qubit_index;
+        if (q < 0 || q >= num_qubits() || it->creg_index < 0 || it->creg_index >= list_cregs.at(it->creg_name).width)
+            throw invalid_argument("Invalid terminal measurement index");
+        const IdxType mask = IdxType{1} << q;
+        const size_t pos = ends.at(it->creg_name) - 1 - it->creg_index;
+        events.push_back({mask, pos, (seen & mask) ? &flips[q] : nullptr});
+        repeated |= seen & mask;
+        seen |= mask;
+    }
+    if (!repeated)
+        return nullptr;
+
+    // MA gives the joint first read of each wire, including its local channel.
+    // A subsequent read starts from the basis state projected by its predecessor.
+    if (path.empty())
+        state->reset_state();
+    else
+        state->set_initial(path, format);
+    auto circuit = make_shared<Circuit>(num_qubits());
+    for (auto it = list_gates->cbegin(); it != first; ++it)
+        execute_gate(state, circuit, *it);
+    circuit->MA(shots, terminal_readout);
+    state->sim(circuit);
+    const auto *samples = state->get_results();
+    auto ctx = state->readout_context();
+    if (!ctx.noise)
+        throw logic_error("Missing readout calibration");
+
+    // Columns |0><0| and |1><1| give P(1|0) and P(0|1) for this layout
+    // after all MODIFY_NOISE instructions. Compute once per repeated wire.
+    for (IdxType q = 0; q < num_qubits(); ++q)
+        if (repeated & (IdxType{1} << q))
+        {
+            std::complex<double> sp[4][4]{};
+            getMeasureSP(*ctx.noise, sp[0], q);
+            flips[q] = {sp[3][0].real(), sp[0][3].real()};
+        }
+
+    auto counts = make_unique<map<string, IdxType>>();
+    std::uniform_real_distribution<double> uniform;
+    for (IdxType i = 0; i < shots; ++i)
+    {
+        IdxType bits = samples[i];
+        for (const auto &event : events)
+        {
+            if (event.flip)
+            {
+                const auto &p = *event.flip;
+                if (uniform(ctx.rng) < ((bits & event.mask) ? p.from_one : p.from_zero))
+                    bits ^= event.mask;
+            }
+            key[event.pos] = (bits & event.mask) ? '1' : '0';
+        }
+        ++(*counts)[key];
+    }
+    return counts.release();
 }
 
 IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string init_path, std::string init_format, IdxType repetition)
@@ -878,7 +1008,7 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
     }
 
     std::shared_ptr<NWQSim::Circuit> circuit = std::make_shared<Circuit>(num_qubits());
-    for (auto gate : *list_gates)
+    for (const auto &gate : *list_gates)
     {
         if (gate.name == IF)
         {
@@ -886,7 +1016,7 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
 
             if (creg.val == gate.if_creg_val)
             {
-                for (auto c_gate : *gate.conditional_inst)
+                for (const auto &c_gate : *gate.conditional_inst)
                     execute_gate(state, circuit, c_gate);
             }
         }
@@ -896,13 +1026,13 @@ IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string in
         }
     }
 
-    circuit->MA(repetition);
+    circuit->MA(repetition, measure_all ? ~uint64_t{0} : terminal_readout);
     state->sim(circuit);
 
     return state->get_results();
 }
 
-void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, qasm_gate gate)
+void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, const qasm_gate &gate)
 {
     auto gate_name = gate.name;
     auto params = gate.params;
@@ -912,14 +1042,14 @@ void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<N
     {
         if (!gate.final_measurements)
         {
-            if (!circuit->is_empty())
-            {
-                state->sim(circuit);
-                circuit->clear();
-            }
-
-            // Measure and update creg value for intermediate measurements
-            IdxType result = state->measure(gate.measured_qubit_index);
+            // Let the same gate factory apply calibration to both mid-circuit
+            // and final measurements, including changes earlier in this shot.
+            circuit->M(gate.measured_qubit_index);
+            state->sim(circuit);
+            IdxType result = state->get_results()[0];
+            if (record)
+                record->emplace_back(&gate, result);
+            circuit->clear();
 
             list_cregs.at(gate.creg_name).val = modifyBit(list_cregs.at(gate.creg_name).val, gate.creg_index, result);
             list_cregs.at(gate.creg_name).qubit_indices[gate.creg_index] = UN_DEF;
@@ -985,7 +1115,21 @@ void qasm_parser::execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<N
     else if (gate_name == "CU3")
         circuit->CU(params[0], params[1], params[2], 0, qubits[0], qubits[1]);
     else if (gate_name == "RESET")
-        circuit->RESET(qubits[0]);
+    {
+        if (qubits.size() != 1 || qubits[0] < 0 || qubits[0] >= num_qubits())
+            throw std::invalid_argument("RESET requires one valid qubit");
+        if (reset_rng)
+        {
+            if (!circuit->is_empty())
+            {
+                state->sim(circuit);
+                circuit->clear();
+            }
+            state->reset_slice().reset_one(IdxType{1} << qubits[0], *reset_rng, check_reset_reference);
+        }
+        else
+            circuit->RESET(qubits[0]);
+    }
     else if (gate_name == "SWAP")
         circuit->SWAP(qubits[0], qubits[1]);
     else if (gate_name == "SX")
@@ -1033,7 +1177,7 @@ qasm_parser::~qasm_parser()
 {
     if (list_gates != NULL)
     {
-        for (auto gate : *list_gates)
+        for (const auto &gate : *list_gates)
             if (gate.name == IF)
                 delete gate.conditional_inst;
         delete list_gates;

@@ -1,12 +1,13 @@
 #pragma once
 
 #include "../state.hpp"
+#include "../private/state_io.hpp"
 
 #include "../nwq_util.hpp"
 #include "../gate.hpp"
 #include "../circuit.hpp"
 #include "../config.hpp"
-#include "private/exp_gate_declarations_host.hpp"
+#include "../private/exp_gate_declarations_host.hpp"
 
 #include "../circuit_pass/fusion.hpp"
 #include "../private/macros.hpp"
@@ -68,43 +69,35 @@ namespace NWQSim
             sv_real[0] = 1.;
         }
 
+        reset::Slice reset_slice() override
+        {
+            return {sv_real, sv_imag, dim, 0, rng};
+        }
+
         void set_seed(IdxType seed) override
         {
             rng.seed(seed);
         }
 
-        virtual void set_initial(std::string fpath, std::string format) override
+        void set_initial(std::string fpath, std::string format) override
         {
-            std::ifstream instream;
             if (format != "sv")
-            {
-                throw std::runtime_error("SV-Sim only supports statevector input states\n");
-            }
-            instream.open(fpath, std::ios::in | std::ios::binary);
-            if (instream.is_open())
-            {
-                instream.read((char *)sv_real, sizeof(ValType) * dim);
-                instream.read((char *)sv_imag, sizeof(ValType) * dim);
-            }
-            instream.close();
+                throw std::invalid_argument("SV-Sim requires an initial state in sv format");
+            state_io::read_vector(fpath, sv_real, sv_imag, sv_size);
         }
 
-        virtual void dump_res_state(std::string outpath) override
+        void dump_res_state(std::string outpath) override
         {
-            std::ofstream outstream;
-            outstream.open(outpath, std::ios::out | std::ios::binary);
-            if (outstream.is_open())
-            {
-                outstream.write((char *)sv_real, sizeof(ValType) * dim);
-                outstream.write((char *)sv_imag, sizeof(ValType) * dim);
-                outstream.close();
-            }
-        };
+            state_io::write(outpath, sv_real, sv_imag, sv_size);
+        }
 
         void sim(std::shared_ptr<NWQSim::Circuit> circuit) override
         {
             IdxType origional_gates = circuit->num_gates();
-            std::vector<SVGate> gates = fuse_circuit_sv(circuit);
+            bool split_reset = false;
+            auto gates = fuse_circuit_sv(circuit, &split_reset);
+            if (split_reset)
+                return sim_reset_trajectory(circuit);
             IdxType n_gates = gates.size();
             assert(circuit->num_qubits() == n_qubits);
             double sim_time;
@@ -164,7 +157,7 @@ namespace NWQSim
 
             for (unsigned long long i = 0; i < dim; ++i)
             {
-                bool parity = __builtin_parity(i);
+                bool parity = __builtin_parityll(i);
                 result += (parity ? -1.0 : 1.0) * (sv_real[i] * sv_real[i] + sv_imag[i] * sv_imag[i]);
             }
 
@@ -173,13 +166,7 @@ namespace NWQSim
 
         void print_res_state() override
         {
-            IdxType num = ((IdxType)1 << n_qubits);
-            printf("\nstate_vector=[");
-            for (IdxType i = 0; i < num; i++)
-            {
-                printf("%lf+%lfj, ", sv_real[i], sv_imag[i]);
-            }
-            printf("]\n");
+            state_io::print_vector(sv_real, sv_imag, dim);
         }
 
     protected:
@@ -210,7 +197,7 @@ namespace NWQSim
             int n_gates = gates.size();
             for (int i = 0; i < n_gates; i++)
             {
-                auto g = gates[i];
+                const auto &g = gates[i];
 
                 if (g.op_name == OP::C1)
                 {
@@ -219,10 +206,6 @@ namespace NWQSim
                 else if (g.op_name == OP::C2)
                 {
                     C2_GATE(g.gm_real, g.gm_imag, g.ctrl, g.qubit);
-                }
-                else if (g.op_name == OP::RESET)
-                {
-                    RESET_GATE(g.qubit);
                 }
                 else if (g.op_name == OP::M)
                 {
@@ -410,52 +393,12 @@ namespace NWQSim
         {
             SAFE_FREE_HOST(results);
             SAFE_ALOC_HOST(results, sizeof(IdxType));
-            memset(results, 0, sizeof(IdxType));
-
-            IdxType mask = ((IdxType)1 << qubit);
-            ValType prob_of_one = 0;
-
-            auto rand = uni_dist(rng);
-            for (IdxType i = 0; i < ((IdxType)1 << n_qubits); i++)
-            {
-                if ((i & mask) != 0)
-                    prob_of_one += (sv_real[i] * sv_real[i]) + (sv_imag[i] * sv_imag[i]); // square
-            }
-            if (rand < prob_of_one)
-            {
-                ValType normalize_factor = sqrt(prob_of_one);
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] = 0.;
-                        sv_imag[i] = 0.;
-                    }
-                    else
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                }
-            }
-            else
-            {
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    ValType normalize_factor = sqrt(1.0 - prob_of_one);
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            results[0] = rand < prob_of_one ? 1 : 0;
+            const IdxType mask = IdxType{1} << qubit;
+            const auto w = measurement::bit_weights(sv_real, sv_imag, dim, 0, mask);
+            const bool one = w.draw(uni_dist(rng));
+            results[0] = one;
+            measurement::collapse(sv_real, sv_imag, dim, 0, mask, one,
+                                  1.0 / std::sqrt(one ? w.selected : w.other));
         }
 
         //============== MA Gate (Measure all qubits in Pauli-Z) ================
@@ -626,53 +569,9 @@ namespace NWQSim
             }
             o->exp_output = result;
         }
-        //============== Reset ================
-        virtual void RESET_GATE(const IdxType qubit)
-        {
-            IdxType mask = ((IdxType)1 << qubit);
-            ValType prob_of_one = 0;
-            for (IdxType i = 0; i < ((IdxType)1 << n_qubits); i++)
-            {
-                if ((i & mask) != 0)
-                    prob_of_one += (sv_real[i] * sv_real[i]) + (sv_imag[i] * sv_imag[i]); // square
-            }
-            assert(prob_of_one <= 1.0);
-
-            if (prob_of_one < 1.0) // still possible to normalize
-            {
-                ValType normalize_factor = sqrt(1.0 - prob_of_one);
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        sv_real[i] /= normalize_factor;
-                        sv_imag[i] /= normalize_factor;
-                    }
-                    else
-                    {
-                        sv_real[i] = 0;
-                        sv_imag[i] = 0;
-                    }
-                }
-            }
-            else
-            {
-                for (IdxType i = 0; i < dim; i++)
-                {
-                    if ((i & mask) == 0)
-                    {
-                        IdxType dual_i = i ^ mask;
-                        sv_real[i] = sv_real[dual_i];
-                        sv_imag[i] = sv_imag[dual_i];
-                        sv_real[dual_i] = 0;
-                        sv_imag[dual_i] = 0;
-                    }
-                }
-            }
-        }
 
         //============== Purity Check  ================
-        void Purity_Check(SVGate g, const IdxType t)
+        void Purity_Check(const SVGate &g, const IdxType t)
         {
             ValType purity = 0;
             for (IdxType i = 0; i < (((IdxType)1 << n_qubits)); i++)

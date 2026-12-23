@@ -665,7 +665,7 @@ namespace lexertk
                 scan_number();
                 return;
             }
-            else if ('\'' == (*s_itr_))
+            else if ('\'' == *s_itr_ || '"' == *s_itr_)
             {
                 scan_string();
                 return;
@@ -855,6 +855,7 @@ namespace lexertk
 
         inline void scan_string()
         {
+            const char quote = *s_itr_;
             const char *begin = s_itr_ + 1;
 
             token_t t;
@@ -884,7 +885,7 @@ namespace lexertk
                 }
                 else if (!escaped)
                 {
-                    if ('\'' == *s_itr_)
+                    if (quote == *s_itr_)
                         break;
                 }
                 else if (escaped)
