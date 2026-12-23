@@ -6,6 +6,7 @@
 
 #include "private/gate_factory/sv_gate.hpp"
 #include "private/sv_reset.hpp"
+#include <random>
 #include <stdexcept> // For std::runtime_error
 #include <vector>
 #include <string>
@@ -19,6 +20,14 @@ namespace NWQSim
         ValType *coeffs;
         IdxType numterms;
     };
+
+    class NoiseModel;
+    struct ReadoutContext
+    {
+        const NoiseModel *noise;
+        std::mt19937 &rng;
+    };
+
     // Base class
     class QuantumState
     {
@@ -116,6 +125,12 @@ namespace NWQSim
         virtual void clear_state()
         {
             throw std::runtime_error("Clear Buffer Not implemented");
+        }
+
+        // Borrow only after a calibrated DM run. No extra copy of state or RNG.
+        virtual ReadoutContext readout_context()
+        {
+            throw std::logic_error("This backend has no calibrated readout");
         }
 
         IdxType i_proc = 0; // process id

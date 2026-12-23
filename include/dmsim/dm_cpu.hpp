@@ -145,6 +145,8 @@ namespace NWQSim
             //=========================================
         }
 
+        ReadoutContext readout_context() override { return {active_noise.get(), rng}; }
+
         IdxType *get_results() override
         {
             return results;

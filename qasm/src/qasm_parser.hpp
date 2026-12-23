@@ -18,6 +18,7 @@
 
 #include "nwq_util.hpp"
 #include "state.hpp"
+#include "private/gate_factory/dm_gate.hpp"
 #include "circuit.hpp"
 #include "reset_execution.hpp"
 
@@ -86,6 +87,8 @@ private:
     void parse_defined_gate(vector<token> &inst, vector<qasm_gate> *gates);
 
     void classify_measurements();
+    map<string, IdxType> *sample_readouts(const shared_ptr<QuantumState> &state, const string &path,
+                                          const string &format, IdxType shots);
 
     void execute_gate(shared_ptr<QuantumState> state, std::shared_ptr<NWQSim::Circuit> circuit, const qasm_gate &gate);
     IdxType *sub_execute(shared_ptr<QuantumState> state, std::string init_path, std::string init_format, IdxType repetition);
@@ -828,6 +831,10 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
     }
     if (multi_shot && !measure_all)
     {
+        if (state->sim_type == SimType::DM && Config::ENABLE_NOISE && !need_state && !fidelity && !history)
+            if (auto *counts = sample_readouts(state, initpath, init_format, repetition))
+                return counts;
+
         // Mid-circuit measurements store their outcomes in the classical
         // registers, which change from shot to shot: convert every shot right
         // away (aggregating by final basis state first would lose them)
@@ -866,6 +873,101 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
         return to_binary_dictionary(global_qubit_offset, result_dict);
     else
         return convert_dictionary(result_dict, list_cregs);
+}
+
+// Entered only for calibrated DM counts that would otherwise replay every shot.
+map<string, IdxType> *qasm_parser::sample_readouts(const shared_ptr<QuantumState> &state, const string &path,
+                                                  const string &format, IdxType shots)
+{
+    auto first = list_gates->cend();
+    while (first != list_gates->cbegin() && (first - 1)->name == MEASURE)
+        --first;
+    if (first == list_gates->cend() ||
+        any_of(list_gates->cbegin(), first, [](const qasm_gate &g) { return g.name == MEASURE || g.name == IF; }))
+        return nullptr;
+
+    // Precompute classical output positions in convert_outcome order, retaining
+    // every event even if a later write will overwrite the same classical bit.
+    string key;
+    map<string, size_t> ends;
+    for (const auto &[name, reg] : list_cregs)
+    {
+        if (!key.empty())
+            key += ' ';
+        key.append(reg.width, '0');
+        ends[name] = key.size();
+    }
+    struct Flip
+    {
+        double from_zero, from_one;
+    };
+    struct Event
+    {
+        IdxType mask;
+        size_t pos;
+        const Flip *flip;
+    };
+    vector<Event> events;
+    vector<Flip> flips(num_qubits());
+    IdxType seen = 0, repeated = 0;
+    for (auto it = first; it != list_gates->cend(); ++it)
+    {
+        const IdxType q = it->measured_qubit_index;
+        if (q < 0 || q >= num_qubits() || it->creg_index < 0 || it->creg_index >= list_cregs.at(it->creg_name).width)
+            throw invalid_argument("Invalid terminal measurement index");
+        const IdxType mask = IdxType{1} << q;
+        const size_t pos = ends.at(it->creg_name) - 1 - it->creg_index;
+        events.push_back({mask, pos, (seen & mask) ? &flips[q] : nullptr});
+        repeated |= seen & mask;
+        seen |= mask;
+    }
+    if (!repeated)
+        return nullptr;
+
+    // MA gives the joint first read of each wire, including its local channel.
+    // A subsequent read starts from the basis state projected by its predecessor.
+    if (path.empty())
+        state->reset_state();
+    else
+        state->set_initial(path, format);
+    auto circuit = make_shared<Circuit>(num_qubits());
+    for (auto it = list_gates->cbegin(); it != first; ++it)
+        execute_gate(state, circuit, *it);
+    circuit->MA(shots, terminal_readout);
+    state->sim(circuit);
+    const auto *samples = state->get_results();
+    auto ctx = state->readout_context();
+    if (!ctx.noise)
+        throw logic_error("Missing readout calibration");
+
+    // Columns |0><0| and |1><1| give P(1|0) and P(0|1) for this layout
+    // after all MODIFY_NOISE instructions. Compute once per repeated wire.
+    for (IdxType q = 0; q < num_qubits(); ++q)
+        if (repeated & (IdxType{1} << q))
+        {
+            std::complex<double> sp[4][4]{};
+            getMeasureSP(*ctx.noise, sp[0], q);
+            flips[q] = {sp[3][0].real(), sp[0][3].real()};
+        }
+
+    auto counts = make_unique<map<string, IdxType>>();
+    std::uniform_real_distribution<double> uniform;
+    for (IdxType i = 0; i < shots; ++i)
+    {
+        IdxType bits = samples[i];
+        for (const auto &event : events)
+        {
+            if (event.flip)
+            {
+                const auto &p = *event.flip;
+                if (uniform(ctx.rng) < ((bits & event.mask) ? p.from_one : p.from_zero))
+                    bits ^= event.mask;
+            }
+            key[event.pos] = (bits & event.mask) ? '1' : '0';
+        }
+        ++(*counts)[key];
+    }
+    return counts.release();
 }
 
 IdxType *qasm_parser::sub_execute(shared_ptr<QuantumState> state, std::string init_path, std::string init_format, IdxType repetition)
