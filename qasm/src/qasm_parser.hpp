@@ -189,7 +189,33 @@ void qasm_parser::parse_qasm()
             }
             else if (cur_inst[INST_NAME].value == MODIFY_NOISE)
             {
-                int qubit_start_index = cur_inst[1].value == "RESET" ? 3 : 4;
+                size_t qubit_start_index = 3;
+                ValType value = 0;
+                if (cur_inst.size() < 5)
+                    throw std::invalid_argument("MODIFY_NOISE requires an operation, parameter and target");
+                if (cur_inst[1].value != "RESET")
+                {
+                    // The lexer emits a leading sign separately. A fixed target
+                    // offset used to look up the number in -0.1 as a register.
+                    if (cur_inst[3].type == token::e_sub)
+                        throw std::invalid_argument("MODIFY_NOISE requires a nonnegative value for " + cur_inst[2].value);
+                    if (cur_inst[3].type == token::e_add)
+                        ++qubit_start_index;
+                    if (qubit_start_index + 2 >= cur_inst.size())
+                        throw std::invalid_argument("MODIFY_NOISE requires a value and a target");
+                    const auto &literal = cur_inst[qubit_start_index++].value;
+                    size_t used = 0;
+                    try
+                    {
+                        value = stod(literal, &used);
+                    }
+                    catch (const std::logic_error &)
+                    {
+                        throw std::invalid_argument("Invalid MODIFY_NOISE value " + literal);
+                    }
+                    if (used != literal.size() || std::isnan(value))
+                        throw std::invalid_argument("Invalid MODIFY_NOISE value " + literal);
+                }
 
                 auto qubits = get_qubits(cur_inst, qubit_start_index, cur_inst.size() - 1, list_qregs);
 
@@ -199,12 +225,7 @@ void qasm_parser::parse_qasm()
                     cur_gate.name = MODIFY_NOISE;
                     cur_gate.mod_type = cur_inst[1].value;
                     cur_gate.noise_name = cur_inst[2].value;
-                    if (cur_inst[1].value != "RESET")
-                    {
-                        cur_gate.noise_value = stod(cur_inst[3].value);
-                        if (std::isnan(cur_gate.noise_value))
-                            throw std::invalid_argument("MODIFY_NOISE does not accept NaN");
-                    }
+                    cur_gate.noise_value = value;
 
                     for (size_t j = 0; j < qubits.second.size(); j++)
                     {

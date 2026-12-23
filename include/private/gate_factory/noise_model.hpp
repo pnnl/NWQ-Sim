@@ -218,6 +218,8 @@ namespace NWQSim
 
             if (mod_op != "scale" && mod_op != "set" && mod_op != "reset")
                 throw std::invalid_argument("Unknown noise modification: " + mod_op);
+            if (mod_op == "scale" && (!std::isfinite(value) || value < 0.0))
+                throw std::invalid_argument("MODIFY_NOISE SCALE requires a finite nonnegative factor");
             std::string keyword;     // This will hold the relevant keyword for qubit or gate parameters
             bool is_gate = false;    // Whether the modification is for a gate or not
             std::string gate_name;   // To store the gate name for gate-related noise
@@ -278,10 +280,20 @@ namespace NWQSim
                     next = defaults.at(keyword).at(key);
                 else if (mod_op == "scale")
                 {
-                    const double scaled = current * value;
-                    next = is_gate ? std::min(scaled, 1.0) : scaled;
+                    next = current * value;
+                    // Both *_ERR and *_LEN are gate parameters. Capping both
+                    // at 1 used to truncate scaled durations to one second.
+                    // Only scaled gate errors retain that cap.
+                    if (keyword == GATE_ERRS_KEY && std::isfinite(next))
+                        next = std::min(next, 1.0);
                 }
-                if (keyword == PROB_MEAS0_PREP1_KEY || keyword == PROB_MEAS1_PREP0_KEY)
+                if (keyword == GATE_ERRS_KEY)
+                    state_checks::depolarizing_parameter(next, pair);
+                else if (keyword == GATE_LENS_KEY || keyword == READOUT_LENGTH_KEY)
+                    state_checks::duration(next);
+                else if (keyword == T1_KEY || keyword == T2_KEY)
+                    state_checks::relaxation_time(next);
+                else
                     state_checks::readout_probability(next);
                 current = next;
             };

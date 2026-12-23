@@ -246,7 +246,7 @@ Run the executable program with the desired command-line arguments to adjust pro
 - `-f, --fidelity`: Calculates the fidelity resulting from quantum noise channels. **Notes**:
   - The statevector simulator provides the ideal reference. Supply `--device` to compare it with the calibrated density-matrix simulation. Without calibration, both simulators evolve the ideal circuit, so a unitary circuit starting from the same pure state should give fidelity one up to numerical roundoff.
   - The CLI and C++ API reject a nonfinite fidelity or a value outside [0, 1] by more than `4e-10`. They return the computed value without clipping within this tolerance. CMake Debug builds also reject a nonfinite imaginary component or an absolute imaginary residual above `1e-10`. For distributed runs, these checks apply to the global sum.
-  - With `--backend NVGPU_MPI`, only rank 0 runs the reference. All ranks run the density-matrix simulation. Each GPU needs space for at least one complete row in its local partition, so use at most `2^n` GPUs for n qubits.
+  - With `--backend NVGPU_MPI`, only rank 0 runs the reference. All ranks run the density-matrix simulation. Each GPU must hold at least one full row and at least 32 density-matrix elements. For `n` qubits, this requires `n >= 3` and a power-of-two GPU count no greater than `min(2^n, 2^(2n-5))`.
   - With `--init_file`, both simulations start from the same pure state. Use `--init_format sv`. With `--dump_file`, the output is the density matrix.
 
 - `--metrics` prints circuit metrics and skips simulation for QASM or Qobj input. With `--test` or `--all_tests`, the selected benchmarks still run with the requested simulation method and device profile.
@@ -415,6 +415,9 @@ This API allows you to dynamically update the noise model in a quantum circuit u
   - `READOUT_M0P1`: Probability of measurement error when preparing in state `|1⟩` and measuring `|0⟩`.
   - `READOUT_M1P0`: Probability of measurement error when preparing in state `|0⟩` and measuring `|1⟩`.
 - **`<VALUE>`**: The value to scale or set the noise parameter to. This is a floating-point number and is omitted for the `RESET` operation.
+
+  Durations are finite, nonnegative values in seconds. `T1` and `T2` must be positive and can be set to `inf` for zero decay rate. Readout probabilities must be in `[0, 1]`. Gate errors are depolarizing parameters in `[0, 4/3]` for one qubit and `[0, 16/15]` for two qubits. `SCALE` takes a finite, nonnegative factor. It caps scaled gate errors at 1 and leaves scaled durations uncapped.
+
 - **`<TARGET>`**: The target qubits or gate for the operation:
   - For single-qubit noise parameters (`T1`, `T2`, `READOUT_LEN`, etc.), you can specify multiple qubits, such as `q[0], q[1], q[3]`, or a qubit register such as `q`, to apply the operation to all associated qubits.
   - For gate-related noise parameters (e.g., `CX_LEN`, `CX_ERR`), specify the target gate with two directional qubits (e.g., `q[0], q[1]`).
