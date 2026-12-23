@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -8,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "parser_util.hpp"
@@ -35,7 +37,7 @@ public:
     ~qasm_parser();
 
     void load_qasm_file(const std::string filename);
-    void load_qasm_string(const std::string qasm_string);
+    void load_qasm_string(std::string qasm_string);
     void load_qobj_file(const std::string filename);
     void load_qobj_string(const std::string qobj_string);
 
@@ -70,20 +72,13 @@ private:
     bool measure_all = true;
     bool skip_if = false;
 
-    /* Lexer Object */
-    generator gen;
-    helper::symbol_replacer sr;
-
     /* QASM Loading Util */
     std::unique_ptr<std::istream> qasmStreamPtr;
     std::unique_ptr<std::istream> qobjStreamPtr;
-    string line;
-    stringstream ss;
 
     /* Helper Functions */
     void parse_qasm();
     void parse_qobj();
-    void load_instruction();
     void parse_gate_defination();
 
     void parse_gate(vector<token> &inst, vector<qasm_gate> *gates);
@@ -104,22 +99,45 @@ void qasm_parser::parse_qasm()
 {
     if ((*qasmStreamPtr).fail())
         throw runtime_error("qasm is not well configured (failed read or failed load)!\n");
+    generator gen;
+    helper::symbol_replacer sr;
     sr.add_replace("pi", "pi", token::e_pi);
     sr.add_replace("sin", "sin", token::e_func);
     sr.add_replace("cos", "cos", token::e_func);
     list_gates = new vector<qasm_gate>;
-    while (!(*qasmStreamPtr).eof())
+    string line;
+    size_t line_number = 0;
+    bool in_gate = false;
+    while (getline(*qasmStreamPtr, line))
     {
-        load_instruction();
-        // dump_cur_inst();
-        if (cur_inst.size() > 0)
+        ++line_number;
+        transform(line.begin(), line.end(), line.begin(), [](unsigned char c) { return std::toupper(c); });
+        if (!gen.process(line))
+            throw runtime_error("Invalid QASM token on line " + std::to_string(line_number));
+        sr.process(gen);
+        for (size_t i = 0; i < gen.size(); ++i)
         {
-            if (cur_inst[INST_NAME].value == OPENQASM)
-            // parse OpenQASM version
+            // A semicolon (e_eof) ends a top-level instruction. Preserve
+            // semicolons inside a gate body for parse_gate_defination().
+            const auto type = gen[i].type;
+            if (type == token::e_eof && cur_inst.empty())
+                continue;
+            cur_inst.push_back(std::move(gen[i]));
+            if (type == token::e_lcrlbracket)
+                in_gate = true;
+            if (type == token::e_rcrlbracket)
+                in_gate = false;
+            else if (in_gate || type != token::e_eof)
+                continue;
+
+            if (cur_inst[INST_NAME].value == OPENQASM || cur_inst[INST_NAME].value == "INCLUDE")
             {
-                // cout << "Executing with OpenQASM " << cur_inst[INST_QASM_VERSION].value << endl;
+                // Standard gates are built in.
+                cur_inst.clear();
+                continue;
             }
-            else if (cur_inst[INST_NAME].value == QREG)
+
+            if (cur_inst[INST_NAME].value == QREG)
             // parse qubit registers
             {
                 qreg qreg;
@@ -200,8 +218,11 @@ void qasm_parser::parse_qasm()
             {
                 parse_gate(cur_inst, list_gates);
             }
+            cur_inst.clear();
         }
     }
+    if (!cur_inst.empty())
+        throw runtime_error(in_gate ? "Unterminated QASM gate definition" : "Missing semicolon in QASM input");
     classify_measurements();
     // dump_defined_gates();
     // dump_gates();
@@ -368,88 +389,14 @@ void qasm_parser::load_qasm_file(const std::string filename)
     parse_qasm();
 }
 
-void qasm_parser::load_qasm_string(const std::string qasm_string)
+void qasm_parser::load_qasm_string(std::string qasm_string)
 {
-    qasmStreamPtr = std::make_unique<std::istringstream>(std::istringstream(qasm_string));
+    // The string entry point also accepts an omitted final semicolon.
+    const auto last = qasm_string.find_last_not_of(" \t\r\n");
+    if (last != string::npos && qasm_string[last] != ';' && qasm_string[last] != '}')
+        qasm_string += "\n;";
+    qasmStreamPtr = std::make_unique<std::istringstream>(qasm_string);
     parse_qasm();
-}
-
-void qasm_parser::load_instruction()
-{
-    bool has_eof = false, has_lcurly = false, has_rcurly = false;
-
-    cur_inst.clear();
-
-    getline(*qasmStreamPtr, line);
-    transform(line.begin(), line.end(), line.begin(), ::toupper);
-
-    if (!gen.process(line))
-        return;
-
-    if (gen.size() > 0)
-    {
-        sr.process(gen);
-
-        for (size_t i = 0; i < gen.size(); i++)
-        {
-            cur_inst.push_back(gen[i]);
-
-            switch (gen[i].type)
-            {
-            case token::e_eof:
-                has_eof = true;
-                break;
-            case token::e_lcrlbracket:
-                has_lcurly = true;
-                break;
-            case token::e_rcrlbracket:
-                has_rcurly = true;
-                break;
-            default:
-                break;
-            }
-        }
-
-        ss.str(string());
-        if (has_rcurly || (has_eof && !has_lcurly))
-        {
-        }
-        else if (has_lcurly)
-        {
-            while (ss.str().find('}') == string::npos)
-            {
-                getline(*qasmStreamPtr, line);
-                ss << line;
-            }
-        }
-        else
-        {
-            while (ss.str().find(';') == string::npos)
-            {
-                getline(*qasmStreamPtr, line);
-                ss << line;
-            }
-            if (ss.str().find('{') != string::npos)
-            {
-                while (ss.str().find('}') == string::npos)
-                {
-                    getline(*qasmStreamPtr, line);
-                    ss << line;
-                }
-            }
-        }
-        line = ss.str();
-        transform(line.begin(), line.end(), line.begin(), ::toupper);
-        ss.str(string());
-
-        gen.process(line);
-        sr.process(gen);
-
-        for (size_t i = 0; i < gen.size(); i++)
-        {
-            cur_inst.push_back(gen[i]);
-        }
-    }
 }
 
 void qasm_parser::parse_qobj()

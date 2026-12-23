@@ -173,7 +173,7 @@ static int run_qasm(int argc, char **argv)
         if (!qasm_file.empty())
             parser.load_qasm_file(qasm_file);
         else if (!qasm_string.empty())
-            parser.load_qasm_string(qasm_string + ";\n");
+            parser.load_qasm_string(qasm_string);
         else if (!json_file.empty())
             parser.load_qobj_file(json_file);
         else
