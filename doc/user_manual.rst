@@ -261,8 +261,9 @@ command-line arguments:
 -  ``--json_string <STR>``: Executes simulation using the provided JSON
    string (Qiskit Qobj format).
 
-   Qobj statevector output uses ``state_vector=[...]`` in basis index order
-   on all backends. MPI streams the amplitudes to rank zero in bounded chunks.
+   Qobj statevector output uses ``state_vector=[...]`` in basis index
+   order on all backends. MPI streams the amplitudes to rank zero in
+   bounded chunks.
 
 -  ``-t, --test <INT>``: Runs the testing benchmarks for the specific
    index provided.
@@ -282,7 +283,8 @@ command-line arguments:
 -  ``-b, --backend <BACKEND>``: Sets the backend for your program to the
    specified one. The backend name string is case-insensitive.
 
--  ``-s, --shots <SHOTS>`` sets the number of shots to a positive integer.
+-  ``-s, --shots <SHOTS>`` sets the number of shots to a positive
+   integer.
 
 -  ``--disable_fusion``: Disables gate fusion during simulation.
 
@@ -303,11 +305,11 @@ command-line arguments:
 
 -  ``--device <FILE_PATH>``: Sets the path to a device configuration
    JSON file for density matrix simulation. This automatically selects
-   the Density Matrix simulator. With explicit measurements, readout noise
-   acts on the measured qubits at each measurement. Without explicit
-   measurements, the simulator samples all qubits. Changes made by
-   ``MODIFY_NOISE`` persist across intermediate measurements in the same
-   shot. Each shot starts with the original calibration.
+   the Density Matrix simulator. With explicit measurements, readout
+   noise acts on the measured qubits at each measurement. Without
+   explicit measurements, the simulator samples all qubits. Changes made
+   by ``MODIFY_NOISE`` persist across intermediate measurements in the
+   same shot. Each shot starts with the original calibration.
 
 -  ``--layout <FILE_PATH>``: Specifies the path to a JSON file mapping
    logical qubits to physical qubits.
@@ -326,43 +328,46 @@ command-line arguments:
       circuit, so a unitary circuit starting from the same pure state
       should give fidelity one up to numerical roundoff.
    -  The CLI and C++ API reject a nonfinite fidelity or a value outside
-      [0, 1] by more than ``4e-10``. They return the computed value without clipping
-      within this tolerance. CMake Debug builds also reject a nonfinite
-      imaginary component or an absolute imaginary residual above
-      ``1e-10``. For distributed runs, these checks apply to the global sum.
+      [0, 1] by more than ``4e-10``. They return the computed value
+      without clipping within this tolerance. CMake Debug builds also
+      reject a nonfinite imaginary component or an absolute imaginary
+      residual above ``1e-10``. For distributed runs, these checks apply
+      to the global sum.
    -  With ``--backend NVGPU_MPI``, only rank 0 runs the reference. All
       ranks run the density-matrix simulation. Each GPU needs space for
       at least one complete row in its local partition, so use at most
       ``2^n`` GPUs for n qubits.
-   -  With ``--init_file``, both simulations start from the same pure state.
-      Use ``--init_format sv``. With ``--dump_file``, the output is the
-      density matrix.
+   -  With ``--init_file``, both simulations start from the same pure
+      state. Use ``--init_format sv``. With ``--dump_file``, the output
+      is the density matrix.
 
 -  ``--metrics`` prints circuit metrics and skips simulation for QASM or
-   Qobj input. With ``--test`` or ``--all_tests``, the selected benchmarks
-   still run with the requested simulation method and device profile.
+   Qobj input. With ``--test`` or ``--all_tests``, the selected
+   benchmarks still run with the requested simulation method and device
+   profile.
 
--  ``--init_file <FILE_PATH>`` loads a binary state in the format described
-   below. The file length must match the circuit and input format exactly.
-   A statevector must have finite squared norm within ``1e-10`` of one.
-   The loader rejects invalid vectors without rescaling them.
+-  ``--init_file <FILE_PATH>`` loads a binary state in the format
+   described below. The file length must match the circuit and input
+   format exactly. A statevector must have finite squared norm within
+   ``1e-10`` of one. The loader rejects invalid vectors without
+   rescaling them.
 
 -  ``--init_format <sv|dm>`` defaults to the requested ``--sim`` value
    (``sv`` by default), even when ``--device`` enables density-matrix
-   simulation. The statevector simulator accepts ``sv``. The density-matrix
-   simulator accepts ``dm`` or constructs a pure-state density matrix
-   from ``sv``.
+   simulation. The statevector simulator accepts ``sv``. The
+   density-matrix simulator accepts ``dm`` or constructs a pure-state
+   density matrix from ``sv``.
 
 -  ``--dump_file <FILE_PATH>`` writes the state once after execution.
    QASM runs return counts without a state dump by default. For circuits
    with mid-circuit measurements, the dump contains the state from the
    last shot.
 
-   Input and output use native-endian 64-bit doubles with no header.
-   All real parts come first, followed by all imaginary parts in the
-   same order. An n-qubit statevector uses basis index order and occupies
-   ``16 * 2^n`` bytes. A density matrix uses row-major order and occupies
-   ``16 * 4^n`` bytes. All MPI ranks must access the same file.
+   Input and output use native-endian 64-bit doubles with no header. All
+   real parts come first, followed by all imaginary parts in the same
+   order. An n-qubit statevector uses basis index order and occupies
+   ``16 * 2^n`` bytes. A density matrix uses row-major order and
+   occupies ``16 * 4^n`` bytes. All MPI ranks must access the same file.
 
 -  ``--hw_tensorcore``: Enables the use of Tensor Cores on Nvidia GPUs.
 
@@ -526,10 +531,10 @@ Replace ``<NODES>`` with the number of compute nodes
 RESET and shots
 ---------------
 
-A statevector represents one trajectory. A direct C++ ``sim`` call samples the
-RESET outcome according to its Born probability, normalizes that branch
-and moves the selected qubit to zero. Repeated measurements of that
-state sample the same trajectory.
+A statevector represents one trajectory. A direct C++ ``sim`` call
+samples the RESET outcome according to its Born probability, normalizes
+that branch and moves the selected qubit to zero. Repeated measurements
+of that state sample the same trajectory.
 
 Whenever RESET computes branch probabilities, the two masses must be
 nonnegative and their sum must be finite and within 2e-10 of one.
@@ -553,11 +558,11 @@ leaves that storage intact. Otherwise it replays the prefix using the
 recorded outcomes. Circuits with intermediate measurements already
 run one trajectory per shot.
 
-Density-matrix simulation adds the 11 block of the reset wire to its
-00 block and clears the other three blocks. The resulting state can be
-mixed. For example, preparing a Bell pair and resetting q[0] gives
-00 and 10 with equal probability in q[1]q[0] order. Use ``--sim dm``
-to save the mixture. ``--fidelity`` rejects a RESET that leaves no unique
+Density-matrix simulation adds the 11 block of the reset wire to its 00
+block and clears the other three blocks. The resulting state can be
+mixed. For example, preparing a Bell pair and resetting q[0] gives 00
+and 10 with equal probability in q[1]q[0] order. Use ``--sim dm`` to
+save the mixture. ``--fidelity`` rejects a RESET that leaves no unique
 pure reference.
 
 Noise Model Update API

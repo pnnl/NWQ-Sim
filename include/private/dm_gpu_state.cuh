@@ -98,8 +98,8 @@ namespace NWQSim::gpu_state
     }
 
     static __global__ void fidelity_parts(const ValType *real, const ValType *imag,
-                                         const ValType *vr, const ValType *vi, IdxType n,
-                                         IdxType offset, IdxType count, ValType *out)
+                                          const ValType *vr, const ValType *vi, IdxType n,
+                                          IdxType offset, IdxType count, ValType *out)
     {
         const IdxType mask = (IdxType{1} << n) - 1;
         FidelitySum sum{};

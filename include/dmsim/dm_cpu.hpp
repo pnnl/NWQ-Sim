@@ -27,7 +27,6 @@ namespace NWQSim
     {
         std::unique_ptr<NoiseModel> active_noise;
 
-
     public:
         DM_CPU(IdxType _n_qubits) : QuantumState(SimType::DM)
         {

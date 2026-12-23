@@ -144,7 +144,7 @@ namespace NWQSim::measurement
     // mask. No second kernel or second pass over the state is needed.
     template <class Grid>
     __device__ inline void reduce_pair(Grid grid, ValType *mass, IdxType n,
-                                        IdxType mask, IdxType tid, IdxType stride)
+                                       IdxType mask, IdxType tid, IdxType stride)
     {
         grid.sync();
         for (IdxType k = n / 2; k; k >>= 1)

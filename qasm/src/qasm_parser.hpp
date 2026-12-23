@@ -798,7 +798,7 @@ void qasm_parser::classify_measurements()
 }
 
 map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::string initpath, std::string init_format,
-                                            IdxType repetition, bool need_state, bool fidelity, History *history)
+                                           IdxType repetition, bool need_state, bool fidelity, History *history)
 {
     if (repetition < 1)
         throw std::invalid_argument("--shots must be positive");
@@ -877,7 +877,7 @@ map<string, IdxType> *qasm_parser::execute(shared_ptr<QuantumState> state, std::
 
 // Entered only for calibrated DM counts that would otherwise replay every shot.
 map<string, IdxType> *qasm_parser::sample_readouts(const shared_ptr<QuantumState> &state, const string &path,
-                                                  const string &format, IdxType shots)
+                                                   const string &format, IdxType shots)
 {
     auto first = list_gates->cend();
     while (first != list_gates->cbegin() && (first - 1)->name == MEASURE)

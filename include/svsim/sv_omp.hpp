@@ -281,7 +281,7 @@ namespace NWQSim
             if (t < ranges)
             {
                 const auto w = measurement::bit_weights(sv_real + begin, sv_imag + begin, end - begin,
-                                                    begin, mask);
+                                                        begin, mask);
                 m_real[2 * t] = w.other;
                 m_real[2 * t + 1] = w.selected;
             }

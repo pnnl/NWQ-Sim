@@ -29,7 +29,7 @@ namespace NWQSim
     inline void getMeasureSP(const NoiseModel &noise_model, std::complex<double> *gate_sp, int qubit_index, bool relaxation_noise = false);
 
     inline std::vector<DMGate> getDMGates(const std::vector<Gate> &gates, IdxType n_qubits,
-                                           std::unique_ptr<NoiseModel> &active_noise)
+                                          std::unique_ptr<NoiseModel> &active_noise)
     {
         std::vector<DMGate> sim_dm_gates;
 

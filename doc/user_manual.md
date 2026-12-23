@@ -380,50 +380,17 @@ Replace `<NODES>` with the number of compute nodes
 
 ## RESET and shots
 
-A statevector represents one trajectory. A direct C++ `sim` call samples the
-RESET outcome according to its Born probability, normalizes that branch
-and moves the selected qubit to zero. Repeated measurements of that
-state sample the same trajectory.
+A statevector represents one trajectory. A direct C++ `sim` call samples the RESET outcome according to its Born probability, normalizes that branch and moves the selected qubit to zero. Repeated measurements of that state sample the same trajectory.
 
-Whenever RESET computes branch probabilities, the two masses must be
-nonnegative and their sum must be finite and within 2e-10 of one.
-The check uses the global sum and preserves tiny nonzero branches.
-It does not add a probability pass to terminal counts-only sampling.
+Whenever RESET computes branch probabilities, the two masses must be nonnegative and their sum must be finite and within 2e-10 of one. The check uses the global sum and preserves tiny nonzero branches. It does not add a probability pass to terminal counts-only sampling.
 
-For QASM and Qobj, the frontend batches independent shots. When it can
-prove a qubit is zero, it omits RESET. For a known one, it uses X. A
-file input supplies no such guarantee. If the wire is only measured
-after RESET, the frontend samples once in a batch and clears that bit
-before mapping results to classical registers. A requested statevector
-uses the last shot's original RESET bits to project only those wires.
-Other wires retain their conditional coherence.
+For QASM and Qobj, the frontend batches independent shots. When it can prove a qubit is zero, it omits RESET. For a known one, it uses X. A file input supplies no such guarantee. If the wire is only measured after RESET, the frontend samples once in a batch and clears that bit before mapping results to classical registers. A requested statevector uses the last shot's original RESET bits to project only those wires. Other wires retain their conditional coherence.
 
-When a reset wire is reused, a group of S shots with a common history
-splits into a binomial number of one outcomes with probability p(1)
-and the remaining zero outcomes. Only nonempty branches run. The
-frontend visits at most min(2^R, S) leaves for R binary splits along
-a path. It saves a sibling in a spare half-vector when the suffix
-leaves that storage intact. Otherwise it replays the prefix using the
-recorded outcomes. Circuits with intermediate measurements already
-run one trajectory per shot. In that path, stochastic RESET uses a
-separate reproducible random stream derived from the simulator seed.
-This changes older seeded trajectories with RESET but leaves the random
-draws for explicit measurements aligned with the density-matrix run.
-Repeated calibrated readouts of the same wire are separate events.
+When a reset wire is reused, a group of S shots with a common history splits into a binomial number of one outcomes with probability p(1) and the remaining zero outcomes. Only nonempty branches run. The frontend visits at most min(2^R, S) leaves for R binary splits along a path. It saves a sibling in a spare half-vector when the suffix leaves that storage intact. Otherwise it replays the prefix using the recorded outcomes. Circuits with intermediate measurements already run one trajectory per shot. In that path, stochastic RESET uses a separate reproducible random stream derived from the simulator seed. This changes older seeded trajectories with RESET but leaves the random draws for explicit measurements aligned with the density-matrix run. Repeated calibrated readouts of the same wire are separate events.
 
-With intermediate measurements, `--fidelity` compares the final states
-conditioned on the last shot's ordered measurement history. It rejects
-different histories even if later writes made the classical registers
-identical. It does not estimate ensemble fidelity. With `--fidelity`,
-`--dump_file` writes the density matrix. An ordinary statevector dump
-or Qobj amplitude list retains the sampled branch's global phase.
+With intermediate measurements, `--fidelity` compares the final states conditioned on the last shot's ordered measurement history. It rejects different histories even if later writes made the classical registers identical. It does not estimate ensemble fidelity. With `--fidelity`, `--dump_file` writes the density matrix. An ordinary statevector dump or Qobj amplitude list retains the sampled branch's global phase.
 
-Density-matrix simulation adds the 11 block of the reset wire to its
-00 block and clears the other three blocks. The resulting state can be
-mixed. For example, preparing a Bell pair and resetting q[0] gives
-00 and 10 with equal probability in q[1]q[0] order. Use `--sim dm`
-to save the mixture. `--fidelity` rejects a RESET that leaves no unique
-pure reference.
+Density-matrix simulation adds the 11 block of the reset wire to its 00 block and clears the other three blocks. The resulting state can be mixed. For example, preparing a Bell pair and resetting q[0] gives 00 and 10 with equal probability in q[1]q[0] order. Use `--sim dm` to save the mixture. `--fidelity` rejects a RESET that leaves no unique pure reference.
 
 ## Noise Model Update API
 
